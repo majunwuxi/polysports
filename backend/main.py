@@ -6,7 +6,10 @@ import re
 import secrets
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from math import ceil
 
 import httpx
 from fastapi import FastAPI, Request, Response
@@ -38,7 +41,17 @@ _AGENT_READ_PATH = re.compile(
 _DOCS_PATHS = {'/docs', '/docs/', '/docs/oauth2-redirect', '/redoc', '/openapi.json'}
 _AGENT_FAILURE_LIMIT = 20
 _AGENT_FAILURE_WINDOW = 60
-_agent_token_failures: dict[str, list[float]] = {}
+_AGENT_FAILURE_MAX_SOURCES = 1024
+
+
+@dataclass(slots=True)
+class _AgentFailureBucket:
+    window_start: float
+    attempts: int = 0
+    suppressed: int = 0
+
+
+_agent_token_failures: OrderedDict[str, _AgentFailureBucket] = OrderedDict()
 
 
 def agent_read_allowed(request: Request) -> bool:
@@ -52,25 +65,73 @@ def agent_read_allowed(request: Request) -> bool:
     return len(expected) >= 32 and secrets.compare_digest(token.encode(), expected.encode())
 
 
-def agent_token_failure(request: Request) -> bool:
-    """记录脱敏的只读令牌失败并按来源 IP 限流；返回是否已超过阈值。"""
+def _prune_agent_failures(now: float) -> None:
+    cutoff = now - _AGENT_FAILURE_WINDOW
+    stale = [key for key, bucket in _agent_token_failures.items() if bucket.window_start <= cutoff]
+    for key in stale:
+        prev = _agent_token_failures.pop(key)
+        if prev.suppressed:
+            logger.warning(json.dumps({
+                'event': 'agent_token_rate_limit_summary',
+                'source': key,
+                'window_seconds': _AGENT_FAILURE_WINDOW,
+                'suppressed_attempts': prev.suppressed,
+            }))
+    while len(_agent_token_failures) > _AGENT_FAILURE_MAX_SOURCES:
+        evicted_source, evicted = _agent_token_failures.popitem(last=False)
+        if evicted.suppressed:
+            logger.warning(json.dumps({
+                'event': 'agent_token_rate_limit_summary',
+                'source': evicted_source,
+                'window_seconds': _AGENT_FAILURE_WINDOW,
+                'suppressed_attempts': evicted.suppressed,
+            }))
+
+
+def agent_token_failure(request: Request) -> int:
+    """记录脱敏的只读令牌失败并按来源 IP 固定开销限流；未超限时返回 0，超限时返回剩余等待秒数。"""
     now = time.monotonic()
     source = request.client.host if request.client else 'unknown'
-    history = [item for item in _agent_token_failures.get(source, []) if item > now - _AGENT_FAILURE_WINDOW]
-    history.append(now)
-    _agent_token_failures[source] = history
+    bucket = _agent_token_failures.get(source)
+    if bucket is not None and now - bucket.window_start < _AGENT_FAILURE_WINDOW:
+        _agent_token_failures.move_to_end(source)
+        if bucket.attempts > _AGENT_FAILURE_LIMIT:
+            bucket.suppressed += 1
+            return max(1, ceil(_AGENT_FAILURE_WINDOW - (now - bucket.window_start)))
+        bucket.attempts += 1
+    else:
+        if bucket is not None and bucket.suppressed:
+            logger.warning(json.dumps({
+                'event': 'agent_token_rate_limit_summary',
+                'source': source,
+                'window_seconds': _AGENT_FAILURE_WINDOW,
+                'suppressed_attempts': bucket.suppressed,
+            }))
+        bucket = _AgentFailureBucket(window_start=now, attempts=1)
+        _agent_token_failures[source] = bucket
+        _agent_token_failures.move_to_end(source)
+        if len(_agent_token_failures) > _AGENT_FAILURE_MAX_SOURCES:
+            _prune_agent_failures(now)
+
+    if bucket.attempts <= _AGENT_FAILURE_LIMIT:
+        logger.warning(json.dumps({
+            'event': 'agent_token_rejected',
+            'source': source,
+            'method': request.method,
+            'path': request.url.path,
+            'attempts': bucket.attempts,
+        }))
+        return 0
+
     logger.warning(json.dumps({
-        'event': 'agent_token_rejected',
+        'event': 'agent_token_rate_limited',
         'source': source,
         'method': request.method,
         'path': request.url.path,
-        'attempts': len(history),
+        'attempts': bucket.attempts,
+        'window_seconds': _AGENT_FAILURE_WINDOW,
     }))
-    if len(_agent_token_failures) > 1024:
-        cutoff = now - _AGENT_FAILURE_WINDOW
-        for stale in [key for key, value in _agent_token_failures.items() if not value or value[-1] <= cutoff]:
-            _agent_token_failures.pop(stale, None)
-    return len(history) > _AGENT_FAILURE_LIMIT
+    return max(1, ceil(_AGENT_FAILURE_WINDOW - (now - bucket.window_start)))
 
 
 def create_app() -> FastAPI:
@@ -129,8 +190,10 @@ def create_app() -> FastAPI:
                     and bool(request.headers.get('Authorization'))
                     and bool(_AGENT_READ_PATH.fullmatch(path))
                 )
-                if unauthorized_agent and agent_token_failure(request):
-                    response = auth.error(request, 429, "RATE_LIMITED", "只读令牌验证失败过于频繁，请稍后重试", 60)
+                if unauthorized_agent and (agent_wait := agent_token_failure(request)):
+                    response = auth.error(
+                        request, 429, "RATE_LIMITED", "只读令牌验证失败过于频繁，请稍后重试", agent_wait
+                    )
                 else:
                     session = None if path in public or agent_read else await run_in_threadpool(auth.get_session, request)
                     request.state.admin_session = session

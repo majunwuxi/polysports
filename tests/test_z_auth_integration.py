@@ -92,6 +92,39 @@ def test_rate_limit_shared_across_instances_and_uniform_error(pg):
         assert MOCK_PASSWORD not in response.text
 
 
+def test_concurrent_login_burst_is_rate_limited_before_argon2(pg, monkeypatch):
+    from backend import auth
+
+    verify_count = 0
+    lock = threading.Lock() if (threading := __import__('threading')) else None
+
+    real_hasher = auth.hasher
+
+    class _CountedHasher:
+        def verify(self, hashed, plain):
+            nonlocal verify_count
+            with lock:
+                verify_count += 1
+            return real_hasher.verify(hashed, plain)
+
+    monkeypatch.setattr(auth, 'hasher', _CountedHasher())
+    with TestClient(create_app(), base_url=ORIGIN) as client:
+        token = anon(client)
+
+        def fire(idx):
+            return client.post(
+                '/api/v1/auth/login',
+                json={'username': f'unknown-{idx}', 'password': 'wrong-mock-password'},
+                headers={'origin': ORIGIN, 'x-csrf-token': token},
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            codes = list(executor.map(fire, range(10)))
+    assert verify_count <= auth.RATE_LIMIT
+    assert codes.count(401) == verify_count
+    assert codes.count(429) == 10 - verify_count
+
+
 def test_session_rotation_and_invalid_body_does_not_echo_password(pg):
     with TestClient(create_app(),base_url=ORIGIN) as client:
         assert log_in(client).status_code == 200

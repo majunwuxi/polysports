@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import threading
 import time
 import uuid
 from datetime import UTC
@@ -20,6 +21,10 @@ SESSION_SECONDS = 8 * 60 * 60
 LOGIN_SECONDS = 10 * 60
 RATE_LIMIT = 5
 RATE_SECONDS = 300
+VERIFY_CONCURRENCY = 2
+VERIFY_WAIT_SECONDS = 2.0
+VERIFY_RETRY_SECONDS = 5
+_verify_slots = threading.BoundedSemaphore(VERIFY_CONCURRENCY)
 hasher = PasswordHasher()
 DUMMY_HASH = hasher.hash("mock-placeholder-never-a-real-password")
 router = APIRouter(prefix="/api/v1/auth")
@@ -112,25 +117,29 @@ def rate_limit_keys(secret: str, ip: str, username: str) -> list[str]:
     return sorted([mac(secret, "rate-ip", ip), mac(secret, "rate-user", username)])
 
 
-def rate_limit_wait(conn, keys: list[str]) -> int:
-    """只读检查，不累加计数；供验密前的短事务使用。"""
+def reserve_rate_limit(conn, keys: list[str]) -> int:
+    """在验密前的独立短事务内原子预占尝试额度；若任一桶已超限则返回剩余等待秒数。"""
+    for key in keys:
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
     max_wait = 0
     for key in keys:
         wait = conn.execute(
             text("""SELECT CASE
                 WHEN window_start > now() - make_interval(secs => :window)
                  AND (blocked_until > now() OR attempt_count >= :limit)
-                THEN GREATEST(0, CEIL(EXTRACT(EPOCH FROM (window_start + make_interval(secs => :window) - now()))))
+                THEN GREATEST(
+                    1,
+                    CEIL(EXTRACT(EPOCH FROM (
+                        GREATEST(COALESCE(blocked_until, now()), window_start + make_interval(secs => :window)) - now()
+                    )))
+                )
                 ELSE 0 END
             FROM auth_rate_limits WHERE bucket_key = :key"""),
             {"key": key, "window": RATE_SECONDS, "limit": RATE_LIMIT},
         ).scalar_one_or_none()
         max_wait = max(max_wait, int(wait or 0))
-    return max_wait
-
-
-def record_rate_limit_failure(conn, keys: list[str]) -> None:
-    """仅记录失败尝试；成功登录不再累加计数。"""
+    if max_wait:
+        return max_wait
     for key in keys:
         conn.execute(
             text("""INSERT INTO auth_rate_limits (bucket_key,window_start,attempt_count,blocked_until,updated_at)
@@ -144,9 +153,31 @@ def record_rate_limit_failure(conn, keys: list[str]) -> None:
               updated_at=now()"""),
             {"key": key, "window": RATE_SECONDS, "limit": RATE_LIMIT},
         )
+    return 0
+
+
+def release_rate_limit(conn, keys: list[str]) -> None:
+    """当请求在进入 Argon2 验密前因并发槽位满而快速拒绝时，归还未消耗的预占额度。"""
+    for key in keys:
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
+    for key in keys:
+        conn.execute(
+            text("""UPDATE auth_rate_limits SET
+              attempt_count = GREATEST(0, attempt_count - 1),
+              blocked_until = CASE
+                WHEN attempt_count - 1 < :limit THEN NULL
+                ELSE blocked_until
+              END,
+              updated_at = now()
+            WHERE bucket_key = :key
+              AND window_start > now() - make_interval(secs => :window)"""),
+            {"key": key, "window": RATE_SECONDS, "limit": RATE_LIMIT},
+        )
 
 
 def clear_rate_limit(conn, keys: list[str]) -> None:
+    for key in keys:
+        conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
     for key in keys:
         conn.execute(text("DELETE FROM auth_rate_limits WHERE bucket_key = :key"), {"key": key})
 
@@ -176,9 +207,9 @@ def login(body: LoginBody, request: Request):
     password = body.password.get_secret_value()
     secret = request.app.state.settings.auth_secret.get_secret_value()
     keys = rate_limit_keys(secret, request.client.host if request.client else "unknown", username)
-    # 验密是 CPU 密集操作，必须先结束只读短事务，避免长时间持有连接与行锁。
-    with request.app.state.engine.connect() as conn:
-        wait = rate_limit_wait(conn, keys)
+    # 验密前在独立短事务内原子预占尝试配额，随后立即提交并释放连接与行锁。
+    with request.app.state.engine.begin() as conn:
+        wait = reserve_rate_limit(conn, keys)
         if wait:
             return error(request, 429, "RATE_LIMITED", "登录尝试过于频繁，请稍后重试", wait)
         user = (
@@ -189,15 +220,20 @@ def login(body: LoginBody, request: Request):
             .mappings()
             .first()
         )
+    if not _verify_slots.acquire(timeout=VERIFY_WAIT_SECONDS):
+        with request.app.state.engine.begin() as conn:
+            release_rate_limit(conn, keys)
+        return error(request, 429, "RATE_LIMITED", "当前登录请求繁忙，请稍后重试", VERIFY_RETRY_SECONDS)
     try:
         valid = len(password.encode("utf-8")) <= 1024 and hasher.verify(
             user["password_hash"] if user else DUMMY_HASH, password
         )
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         valid = False
+    finally:
+        _verify_slots.release()
     if not user or user["disabled"] or not valid:
         with request.app.state.engine.begin() as conn:
-            record_rate_limit_failure(conn, keys)
             conn.execute(
                 text("INSERT INTO audit_events (id, action, details) VALUES (:id,'login_failed','{}'::jsonb)"),
                 {"id": uuid.uuid4()},
