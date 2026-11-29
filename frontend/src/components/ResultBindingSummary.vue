@@ -27,8 +27,8 @@ const emit = defineEmits<{
       <div><p class="eyebrow">RESULT BINDING</p><h2>足球赛果绑定状态</h2></div>
       <button class="text-button" :disabled="loading" @click="emit('refresh')">刷新绑定状态</button>
     </div>
-    <p v-if="loading" role="status">正在加载赛果绑定状态…</p>
-    <p v-else-if="error" role="alert" class="form-message">{{ error }}</p>
+    <p v-if="loading && !summary" role="status">正在加载赛果绑定状态…</p>
+    <p v-else-if="error && !summary" role="alert" class="form-message">{{ error }}</p>
     <template v-else-if="summary">
       <div class="info-grid binding-metrics">
         <div><span>待确认</span><strong>{{ summary.totals.needs_review }}</strong></div>

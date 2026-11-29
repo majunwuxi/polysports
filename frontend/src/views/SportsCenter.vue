@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, nextTick, computed, onActivated } from 'vue'
+import { ref, watch, nextTick, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import OrderEntry from './OrderEntry.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { session, logout, clearSession, ApiError } from '../auth'
@@ -93,34 +93,157 @@ const dayGroups=computed(()=>{
   }
   return groups
 })
-async function load(append=false) {
-  loading.value=true; message.value=''
+const SILENT_REFRESH_MS = 30_000
+const UPCOMING_PAGE_LIMIT = '100'
+const HISTORY_PAGE_LIMIT = '30'
+let loadRevision = 0
+let silentBusy = false
+let lastRefreshedAt = 0
+let savedScrollY: number | null = null
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+function mergeSilentGames(existing: Game[], incoming: Game[]): Game[] {
+  if (!existing.length) return incoming
+  const incomingById = new Map(incoming.map(item => [item.id, item]))
+  // 若用户已向下翻页加载超过一页，保留后续已加载页的赛事并就地合并最新字段，防止列表高度收缩引起滚动跳动
+  if (existing.length > incoming.length) {
+    const existingIds = new Set(existing.map(item => item.id))
+    const prepended = incoming.filter(item => !existingIds.has(item.id))
+    const updated = existing.map(prev => {
+      const fresh = incomingById.get(prev.id)
+      return fresh ? { ...prev, ...fresh } : prev
+    })
+    return [...prepended, ...updated]
+  }
+  const prevById = new Map(existing.map(item => [item.id, item]))
+  return incoming.map(fresh => {
+    const prev = prevById.get(fresh.id)
+    return prev ? { ...prev, ...fresh } : fresh
+  })
+}
+
+async function load(append=false, silent=false) {
+  const revision = ++loadRevision
+  const currentSport = sport()
+  if (!silent) {
+    loading.value=true
+    message.value=''
+  }
   try {
-    const query=new URLSearchParams({sport:sport(),limit:'20'})
+    const pageLimit = selectedRange.value === 'history' ? HISTORY_PAGE_LIMIT : UPCOMING_PAGE_LIMIT
+    const query=new URLSearchParams({sport:currentSport,limit:pageLimit})
     if(route.query.watched==='1')query.set('watched','true')
     if(selectedRange.value==='history') { const now=new Date(); query.set('from','2000-01-01T00:00:00Z'); query.set('to',now.toISOString()) }
     if(append && next.value) query.set('cursor',next.value)
-    const [result, runs]=await Promise.all([api('/games?'+query),api('/sync-runs?sport='+sport()+'&limit=1')])
+    const [result, runs]=await Promise.all([api('/games?'+query),api('/sync-runs?sport='+currentSport+'&limit=1')])
+    if (revision !== loadRevision) return
+    lastRefreshedAt = Date.now()
     lastSync.value=runs.items[0] || null
-    games.value=append?[...games.value,...result.items]:result.items; next.value=result.next_cursor
-    if(!append && typeof route.query.game==='string' && detail.value?.id!==route.query.game){
-      const target=games.value.find(game=>game.id===route.query.game) ?? await api('/games/'+encodeURIComponent(route.query.game)).catch(()=>null)
-      if(target && route.query.game===target.id && String(route.params.sport)===query.get('sport'))void showDetail(target)
+    if (append) {
+      games.value = [...games.value, ...result.items]
+      next.value = result.next_cursor
+    } else if (silent) {
+      const hadExtraPages = games.value.length > result.items.length
+      games.value = mergeSilentGames(games.value, result.items)
+      if (!hadExtraPages) next.value = result.next_cursor
+    } else {
+      games.value = result.items
+      next.value = result.next_cursor
     }
-    if(route.hash==='#binding-summary')void nextTick(()=>document.getElementById('binding-summary')?.scrollIntoView?.())
-  } catch { message.value='赛事加载失败，请检查服务状态。'; if(!append) games.value=[] }
-  finally { loading.value=false }
+    if (!silent) {
+      if(!append && typeof route.query.game==='string' && detail.value?.id!==route.query.game){
+        const target=games.value.find(game=>game.id===route.query.game) ?? await api('/games/'+encodeURIComponent(route.query.game)).catch(()=>null)
+        if(target && route.query.game===target.id && String(route.params.sport)===query.get('sport'))void showDetail(target)
+      }
+      if(route.hash==='#binding-summary')void nextTick(()=>document.getElementById('binding-summary')?.scrollIntoView?.())
+    }
+  } catch {
+    if (revision === loadRevision && !silent) {
+      message.value='赛事加载失败，请检查服务状态。'
+      if(!append) games.value=[]
+    }
+  }
+  finally {
+    if (!silent && revision === loadRevision) loading.value=false
+  }
 }
-async function loadBindingSummary(){
+async function loadBindingSummary(silent=false){
   const request=++summaryRequest
   if(sport()!=='football'){bindingSummary.value=null;bindingSummaryError.value='';bindingActionError.value='';bindingSummaryLoading.value=false;expandedBinding.value=null;return}
-  bindingSummaryLoading.value=true;bindingSummaryError.value='';bindingActionError.value=''
+  if (!silent) {
+    bindingSummaryLoading.value=true
+    bindingSummaryError.value=''
+    bindingActionError.value=''
+  }
   try{
     const data=await api('/result-bindings/summary?sport=football&limit=20')
     if(!data||!data.totals||!Array.isArray(data.items))throw new Error('invalid summary')
-    if(request===summaryRequest)bindingSummary.value=data
-  }catch{if(request===summaryRequest){bindingSummary.value=null;bindingSummaryError.value='赛果绑定统计加载失败。'}}
-  finally{if(request===summaryRequest)bindingSummaryLoading.value=false}
+    if(request===summaryRequest){
+      bindingSummary.value=data
+      bindingSummaryError.value=''
+    }
+  }catch{
+    if(request===summaryRequest && !silent){
+      bindingSummary.value=null
+      bindingSummaryError.value='赛果绑定统计加载失败。'
+    }
+  }
+  finally{if(!silent && request===summaryRequest)bindingSummaryLoading.value=false}
+}
+
+async function silentRefreshDetail() {
+  if (!detail.value || mappingBusy.value || orderSelection.value || editor.value || liveLoading.value) return
+  const gameId = detail.value.id
+  const request = detailRequest
+  const [info, live, bindingResult] = await Promise.allSettled([
+    api('/games/' + gameId),
+    api('/games/' + gameId + '/live-markets'),
+    api('/games/' + gameId + '/result-binding'),
+  ])
+  if (request !== detailRequest || detail.value?.id !== gameId) return
+  if (info.status === 'fulfilled' && info.value) detail.value = { ...detail.value, ...info.value }
+  if (live.status === 'fulfilled' && live.value) {
+    liveData.value = live.value
+    liveError.value = ''
+  }
+  if (bindingResult.status === 'fulfilled') binding.value = bindingResult.value
+}
+
+async function runSilentTick() {
+  if (silentBusy || loading.value || !['football', 'nba'].includes(sport())) return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  silentBusy = true
+  try {
+    await Promise.all([
+      load(false, true),
+      sport() === 'football' && !bindingBusy.value ? loadBindingSummary(true) : Promise.resolve(),
+      silentRefreshDetail(),
+    ])
+  } finally {
+    silentBusy = false
+  }
+}
+
+function startSilentPoll() {
+  stopSilentPoll()
+  pollTimer = setInterval(() => {
+    void runSilentTick()
+  }, SILENT_REFRESH_MS)
+}
+
+function stopSilentPoll() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function onVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    if (Date.now() - lastRefreshedAt >= SILENT_REFRESH_MS) {
+      void runSilentTick()
+    }
+  }
 }
 function openSummaryBinding(item:any){
   if(bindingBusy.value)return
@@ -260,9 +383,52 @@ async function saveTeam() {
   finally {savingTeam.value=false}
 }
 async function signOut() {try {await logout(); await router.replace('/login')} catch(e) {if(e instanceof ApiError && e.status===401) {clearSession(); await router.replace('/login')} else message.value='退出请求未确认，请重试。'}}
-watch(()=>[route.params.sport,route.query.watched,route.query.game],()=>{if(!['football','nba'].includes(sport()))return;menuOpen.value=false;closeOrder();closeDetail();selectedRange.value='upcoming';load();loadBindingSummary()},{immediate:true})
+const lastLoadedRouteKey = ref('')
+const currentRouteKey = () => `${sport()}|${String(route.query.watched ?? '')}|${String(route.query.game ?? '')}`
+
+watch(
+  ()=>[route.params.sport,route.query.watched,route.query.game],
+  ([nextSport])=>{
+    if (!nextSport || !['football','nba'].includes(String(nextSport))) return
+    const keyNow = currentRouteKey()
+    // 若与本实例上次已加载的路由筛选参数完全一致（例如从其他页面切回 KeepAlive 实例），交由 onActivated 静默同步，不清空已驻留列表与滚动位置
+    if (lastLoadedRouteKey.value === keyNow && games.value.length > 0) return
+    lastLoadedRouteKey.value = keyNow
+    savedScrollY=null
+    menuOpen.value=false
+    closeOrder()
+    closeDetail()
+    selectedRange.value='upcoming'
+    load()
+    loadBindingSummary()
+  },
+  {immediate:true}
+)
+onMounted(()=>{startSilentPoll();document.addEventListener('visibilitychange',onVisibilityChange)})
+onUnmounted(()=>{stopSilentPoll();document.removeEventListener('visibilitychange',onVisibilityChange)})
 let activated=false
-onActivated(()=>{if(!activated){activated=true;return}comboDraft.value=readComboDraft();if(draftOpen.value)void checkDraft();menuOpen.value=false;closeOrder();closeDetail();load();loadBindingSummary()})
+onActivated(()=>{
+  startSilentPoll()
+  document.addEventListener('visibilitychange',onVisibilityChange)
+  if(!activated){activated=true;return}
+  comboDraft.value=readComboDraft()
+  if(draftOpen.value)void checkDraft()
+  menuOpen.value=false
+  closeOrder()
+  closeDetail()
+  if (savedScrollY !== null && !route.hash && !route.query.game) {
+    const targetY = savedScrollY
+    void nextTick(() => window.scrollTo(0, targetY))
+  }
+  const silent = games.value.length > 0
+  void load(false, silent)
+  void loadBindingSummary(silent)
+})
+onDeactivated(()=>{
+  savedScrollY = typeof window !== 'undefined' ? window.scrollY : null
+  stopSilentPoll()
+  document.removeEventListener('visibilitychange',onVisibilityChange)
+})
 
 </script>
 <template>
