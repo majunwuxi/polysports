@@ -101,12 +101,15 @@ let silentBusy = false
 let lastRefreshedAt = 0
 let savedScrollY: number | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
+let isActive = true
+let hasLoadedMore = false
+let loadedSport = ''
 
-function mergeSilentGames(existing: Game[], incoming: Game[]): Game[] {
+function mergeSilentGames(existing: Game[], incoming: Game[], preserveExtra: boolean): Game[] {
   if (!existing.length) return incoming
   const incomingById = new Map(incoming.map(item => [item.id, item]))
-  // 若用户已向下翻页加载超过一页，保留后续已加载页的赛事并就地合并最新字段，防止列表高度收缩引起滚动跳动
-  if (existing.length > incoming.length) {
+  // 仅当用户主动点击过「加载更多」且仍处于同一运动视图时，保留后续已加载页的赛事并就地合并最新字段
+  if (preserveExtra && existing.length > incoming.length) {
     const existingIds = new Set(existing.map(item => item.id))
     const prepended = incoming.filter(item => !existingIds.has(item.id))
     const updated = existing.map(prev => {
@@ -136,19 +139,24 @@ async function load(append=false, silent=false) {
     if(selectedRange.value==='history') { const now=new Date(); query.set('from','2000-01-01T00:00:00Z'); query.set('to',now.toISOString()) }
     if(append && next.value) query.set('cursor',next.value)
     const [result, runs]=await Promise.all([api('/games?'+query),api('/sync-runs?sport='+currentSport+'&limit=1')])
-    if (revision !== loadRevision) return
+    if (revision !== loadRevision || sport() !== currentSport) return
     lastRefreshedAt = Date.now()
     lastSync.value=runs.items[0] || null
     if (append) {
       games.value = [...games.value, ...result.items]
       next.value = result.next_cursor
+      hasLoadedMore = true
+      loadedSport = currentSport
     } else if (silent) {
-      const hadExtraPages = games.value.length > result.items.length
-      games.value = mergeSilentGames(games.value, result.items)
-      if (!hadExtraPages) next.value = result.next_cursor
+      const preserveExtra = hasLoadedMore && loadedSport === currentSport
+      games.value = mergeSilentGames(loadedSport === currentSport ? games.value : [], result.items, preserveExtra)
+      loadedSport = currentSport
+      if (!preserveExtra) next.value = result.next_cursor
     } else {
       games.value = result.items
       next.value = result.next_cursor
+      hasLoadedMore = false
+      loadedSport = currentSport
     }
     if (!silent) {
       if(!append && typeof route.query.game==='string' && detail.value?.id!==route.query.game){
@@ -389,12 +397,13 @@ const currentRouteKey = () => `${sport()}|${String(route.query.watched ?? '')}|$
 watch(
   ()=>[route.params.sport,route.query.watched,route.query.game],
   ([nextSport])=>{
-    if (!nextSport || !['football','nba'].includes(String(nextSport))) return
+    if (!isActive || !nextSport || !['football','nba'].includes(String(nextSport))) return
     const keyNow = currentRouteKey()
     // 若与本实例上次已加载的路由筛选参数完全一致（例如从其他页面切回 KeepAlive 实例），交由 onActivated 静默同步，不清空已驻留列表与滚动位置
-    if (lastLoadedRouteKey.value === keyNow && games.value.length > 0) return
+    if (lastLoadedRouteKey.value === keyNow && games.value.length > 0 && loadedSport === String(nextSport)) return
     lastLoadedRouteKey.value = keyNow
     savedScrollY=null
+    hasLoadedMore=false
     menuOpen.value=false
     closeOrder()
     closeDetail()
@@ -404,10 +413,11 @@ watch(
   },
   {immediate:true}
 )
-onMounted(()=>{startSilentPoll();document.addEventListener('visibilitychange',onVisibilityChange)})
-onUnmounted(()=>{stopSilentPoll();document.removeEventListener('visibilitychange',onVisibilityChange)})
+onMounted(()=>{isActive=true;startSilentPoll();document.addEventListener('visibilitychange',onVisibilityChange)})
+onUnmounted(()=>{isActive=false;stopSilentPoll();document.removeEventListener('visibilitychange',onVisibilityChange)})
 let activated=false
 onActivated(()=>{
+  isActive=true
   startSilentPoll()
   document.addEventListener('visibilitychange',onVisibilityChange)
   if(!activated){activated=true;return}
@@ -420,11 +430,13 @@ onActivated(()=>{
     const targetY = savedScrollY
     void nextTick(() => window.scrollTo(0, targetY))
   }
-  const silent = games.value.length > 0
+  const silent = games.value.length > 0 && loadedSport === sport()
+  lastLoadedRouteKey.value = currentRouteKey()
   void load(false, silent)
   void loadBindingSummary(silent)
 })
 onDeactivated(()=>{
+  isActive=false
   savedScrollY = typeof window !== 'undefined' ? window.scrollY : null
   stopSilentPoll()
   document.removeEventListener('visibilitychange',onVisibilityChange)

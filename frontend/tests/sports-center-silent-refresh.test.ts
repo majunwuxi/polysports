@@ -216,4 +216,52 @@ describe('赛事中心 30 秒后台无感刷新与驻留体验', () => {
     scrollSpy.mockRestore()
     view.unmount()
   })
+
+  it('在 KeepAlive 下从 NBA 切到足球再切回 NBA 时，绝不混入足球赛事', async () => {
+    const nbaGames = Array.from({ length: 4 }, (_, i) => makeGame(`nba-${i + 1}`, 'scheduled', null, null))
+    const footballGames = Array.from({ length: 6 }, (_, i) => makeGame(`fb-${i + 1}`, 'scheduled', null, null))
+
+    const fetchMock = vi.fn((url: string) => {
+      if (url.startsWith('/api/v1/games?')) {
+        if (url.includes('sport=nba')) return Promise.resolve(json({ items: nbaGames, next_cursor: null }))
+        return Promise.resolve(json({ items: footballGames, next_cursor: null }))
+      }
+      if (url.includes('/sync-runs')) return Promise.resolve(json({ items: [] }))
+      if (url.startsWith('/api/v1/result-bindings/summary')) {
+        return Promise.resolve(
+          json({
+            sport: 'football',
+            as_of: '2026-11-30T06:00:00Z',
+            totals: { total: 0, bound: 0, pending: 0, needs_review: 0, unbound: 0, ready_to_confirm: 0 },
+            items: [],
+            has_more: false,
+          }),
+        )
+      }
+      return Promise.resolve(json(null))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await router.push('/sports/nba')
+    await router.isReady()
+    const view = mount(Shell, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(view.findAll('.game-card')).toHaveLength(4)
+    expect(view.text()).not.toContain('主队fb-1')
+
+    // 切到足球赛事中心（6 场）
+    await router.push('/sports/football')
+    await flushPromises()
+    expect(view.findAll('.game-card')).toHaveLength(6)
+    expect(view.text()).toContain('主队fb-1')
+
+    // 再切回 NBA 赛事中心：必须只显示 4 场 NBA，绝不能混入足球
+    await router.push('/sports/nba')
+    await flushPromises()
+    expect(view.findAll('.game-card')).toHaveLength(4)
+    expect(view.text()).toContain('主队nba-1')
+    expect(view.text()).not.toContain('主队fb-1')
+
+    view.unmount()
+  })
 })
