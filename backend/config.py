@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     order_limit_percent: Decimal | None = Field(default=None, gt=0, le=100, allow_inf_nan=False)
     order_limit_floor_usd: Decimal = Field(default=Decimal('1'), ge=0, allow_inf_nan=False)
     max_daily_usd: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    max_morning_usd: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    max_afternoon_usd: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @classmethod
     def settings_customise_sources(

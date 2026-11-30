@@ -119,13 +119,25 @@ def submit(request: Request, body: SubmitBody, idempotency_key: str = Header(...
 class TradeLimitSettings(BaseModel):
     order_limit_percent: Decimal | None = Field(gt=0, le=100, allow_inf_nan=False)
     order_limit_floor_usd: Decimal = Field(ge=0, allow_inf_nan=False)
-    max_daily_usd: Decimal | None = Field(gt=0, allow_inf_nan=False)
+    max_morning_usd: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    max_afternoon_usd: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+    max_daily_usd: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 def limit_settings_payload(settings):
+    morning = getattr(settings, 'max_morning_usd', None)
+    afternoon = getattr(settings, 'max_afternoon_usd', None)
+    daily = getattr(settings, 'max_daily_usd', None)
+    # 若仅通过环境变量配置了旧版 max_daily_usd 且数据库尚未保存分时段值，展示层同步回填到两个时段
+    if not hasattr(settings, 'id') and morning is None and afternoon is None and daily is not None:
+        morning = daily
+        afternoon = daily
     return {
-        field: str(value) if (value := getattr(settings, field)) is not None else None
-        for field in TradeLimitSettings.model_fields
+        'order_limit_percent': str(v) if (v := getattr(settings, 'order_limit_percent', None)) is not None else None,
+        'order_limit_floor_usd': str(settings.order_limit_floor_usd),
+        'max_morning_usd': str(morning) if morning is not None else None,
+        'max_afternoon_usd': str(afternoon) if afternoon is not None else None,
+        'max_daily_usd': str(daily) if daily is not None else None,
     }
 
 
@@ -139,17 +151,48 @@ def get_trade_limit_settings(request: Request):
 
 @router.put('/system/trade-limits')
 def save_trade_limit_settings(request: Request, body: TradeLimitSettings):
-    payload = limit_settings_payload(body)
+    # 兼容仅传旧字段 max_daily_usd 的请求：若未显式给出分时段字段但给出了 max_daily_usd，则同步赋予两个时段
+    morning = body.max_morning_usd
+    afternoon = body.max_afternoon_usd
+    if (
+        morning is None
+        and afternoon is None
+        and body.max_daily_usd is not None
+        and 'max_morning_usd' not in body.model_fields_set
+        and 'max_afternoon_usd' not in body.model_fields_set
+    ):
+        morning = body.max_daily_usd
+        afternoon = body.max_daily_usd
+    legacy_daily = morning if morning is not None and morning == afternoon else None
+    params = {
+        'order_limit_percent': body.order_limit_percent,
+        'order_limit_floor_usd': body.order_limit_floor_usd,
+        'max_morning_usd': morning,
+        'max_afternoon_usd': afternoon,
+        'max_daily_usd': legacy_daily,
+    }
+    payload = {
+        key: str(val) if val is not None else None
+        for key, val in params.items()
+    }
     with Session(request.app.state.engine) as db, db.begin():
         db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('polysports:trade-limit-settings', 0))"))
         db.execute(
-            text('''INSERT INTO trade_limit_settings (id, order_limit_percent, order_limit_floor_usd, max_daily_usd)
-                    VALUES (1, :order_limit_percent, :order_limit_floor_usd, :max_daily_usd)
+            text('''INSERT INTO trade_limit_settings (
+                        id, order_limit_percent, order_limit_floor_usd,
+                        max_daily_usd, max_morning_usd, max_afternoon_usd
+                    )
+                    VALUES (
+                        1, :order_limit_percent, :order_limit_floor_usd,
+                        :max_daily_usd, :max_morning_usd, :max_afternoon_usd
+                    )
                     ON CONFLICT (id) DO UPDATE SET
                       order_limit_percent = EXCLUDED.order_limit_percent,
                       order_limit_floor_usd = EXCLUDED.order_limit_floor_usd,
-                      max_daily_usd = EXCLUDED.max_daily_usd'''),
-            body.model_dump(),
+                      max_daily_usd = EXCLUDED.max_daily_usd,
+                      max_morning_usd = EXCLUDED.max_morning_usd,
+                      max_afternoon_usd = EXCLUDED.max_afternoon_usd'''),
+            params,
         )
         db.add(AuditEvent(
             actor_id=request.state.admin_session['admin_id'],
@@ -172,7 +215,14 @@ def trade_limits(request: Request, wallet_id: uuid.UUID):
     with Session(request.app.state.engine) as db:
         snapshot = limit_snapshot(db, configured_limits(db, settings), wallet_id)
     snapshot.pop('day')
-    return ok(request, {key: str(value) if value is not None else None for key, value in snapshot.items()})
+    snapshot['resets_at'] = snapshot['resets_at'].isoformat()
+    return ok(
+        request,
+        {
+            key: (val if isinstance(val, str) else str(val)) if val is not None else None
+            for key, val in snapshot.items()
+        },
+    )
 
 
 @router.get('/trade-intents/by-key/{request_id}')

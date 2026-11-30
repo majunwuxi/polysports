@@ -92,6 +92,7 @@ const pending = ref<any>(null),
 const comboLimits = ref<{
   order_limit_percent?: string
   order_limit_floor_usd?: string
+  period_label?: string | null
   remaining_daily_usd?: string | null
 } | null>(null)
 let comboLimitsRevision = 0
@@ -664,7 +665,7 @@ onUnmounted(() => {
                 <strong>{{ comboLimits.order_limit_floor_usd }} pUSD</strong> 计算。
               </p>
               <p v-if="comboLimits?.remaining_daily_usd != null" class="combo-daily-left">
-                <span>今日买入剩额</span>
+                <span>{{ comboLimits.period_label ? `本时段（${comboLimits.period_label}）买入剩额` : '今日买入剩额' }}</span>
                 <strong>{{ comboLimits.remaining_daily_usd }} pUSD</strong>
               </p>
             </div>

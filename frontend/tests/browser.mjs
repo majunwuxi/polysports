@@ -27,7 +27,7 @@ try {
     let mockProvider = 'mock-test-provider'
     let prepared = 0
     let footballDisplay = null
-    let tradeLimits = {order_limit_percent:null,order_limit_floor_usd:'1',max_daily_usd:null}
+    let tradeLimits = {order_limit_percent:null,order_limit_floor_usd:'1',max_afternoon_usd:null,max_morning_usd:null}
     await context.route('**/*', async route => {
       const url = new URL(route.request().url())
       if (url.origin !== base) return route.abort()
@@ -54,7 +54,7 @@ try {
         if(route.request().method()==='PUT')tradeLimits=route.request().postDataJSON()
         return route.fulfill({status:200,json:{data:tradeLimits}})
       }
-      if (endpoint==='trade-limits') return route.fulfill({status:200,json:{data:{order_limit_percent:'6',order_limit_floor_usd:'1',remaining_daily_usd:'20'}}})
+      if (endpoint==='trade-limits') return route.fulfill({status:200,json:{data:{order_limit_percent:'6',order_limit_floor_usd:'1',period:'pm',period_label:'12:00~23:59',remaining_daily_usd:'20'}}})
       if (endpoint === 'trade-intents') return route.fulfill({status:200,json:{data:{items:[],next_cursor:null}}})
       if (url.pathname.includes('/combo-legs/')) return route.fulfill({status:200,json:{data:{accepting_orders:true}}})
       if (endpoint === 'prepare-selection') {
@@ -184,7 +184,8 @@ try {
     await page.getByText('未发现 worker 心跳；请启动独立 worker。').waitFor()
     await page.getByLabel('单笔余额比例（%，留空关闭）').fill('6')
     await page.getByLabel('单笔上限最低值（pUSD）').fill('1')
-    await page.getByLabel('每钱包每日上限（pUSD，留空关闭）').fill('20')
+    await page.getByLabel('每钱包时段上限 · 北京时间 12:00~23:59（pUSD，留空关闭）').fill('30')
+    await page.getByLabel('每钱包时段上限 · 北京时间 00:00~11:59（pUSD，留空关闭）').fill('20')
     await page.getByRole('button',{name:'保存交易限额'}).click()
     await page.getByLabel('显示范围').selectOption('selected')
     await page.getByLabel('英超',{exact:true}).uncheck()
@@ -192,7 +193,7 @@ try {
     await page.getByText('足球赛事显示设置已保存。').waitFor()
     assert.deepEqual(footballDisplay,['1234'])
     await page.getByText('交易限额已保存，下次提交时生效。').waitFor()
-    assert.deepEqual(tradeLimits,{order_limit_percent:'6',order_limit_floor_usd:'1',max_daily_usd:'20'})
+    assert.deepEqual(tradeLimits,{order_limit_percent:'6',order_limit_floor_usd:'1',max_afternoon_usd:'30',max_morning_usd:'20'})
     assert.equal(await page.getByLabel('football UTC 同步时间').inputValue(),'00:00')
     await page.getByRole('button', {name:'保存计划'}).click()
     await page.getByText('同步计划已保存。').waitFor()

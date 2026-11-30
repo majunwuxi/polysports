@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import WalletDiagnosticSteps from './WalletDiagnosticSteps.vue'
 import { formatDateTime } from '../utils/format'
 
-const props=defineProps<{ wallets: any[]; book: any; context: any; orderSize: string; busy: boolean; estimatedNotional: string; pending: any; previousPrice?: string; marketUrl?: string; tradingLimits?: { order_limit_percent?: string | null; order_limit_floor_usd?: string; remaining_daily_usd?: string | null; resets_at?: string }; walletCheck?: {loading:boolean;data?:any;error?:string} }>()
+const props=defineProps<{ wallets: any[]; book: any; context: any; orderSize: string; busy: boolean; estimatedNotional: string; pending: any; previousPrice?: string; marketUrl?: string; tradingLimits?: { order_limit_percent?: string | null; order_limit_floor_usd?: string; period_label?: string | null; remaining_daily_usd?: string | null; resets_at?: string }; walletCheck?: {loading:boolean;data?:any;error?:string} }>()
 const wallet = defineModel<string>('wallet', { required: true })
 const side = defineModel<string>('side', { required: true })
 const price = defineModel<string>('price', { required: true })
@@ -107,7 +107,7 @@ const formatShares=(value:number)=>value.toLocaleString('zh-CN',{maximumFraction
         单笔买入上限为可用余额的 {{ tradingLimits.order_limit_percent }}%，最低按 {{ tradingLimits.order_limit_floor_usd }} pUSD 计算，以实际可用余额为限。
       </p>
       <p v-if="side==='BUY' && tradingLimits?.remaining_daily_usd!=null">
-        今日买入剩额 {{ tradingLimits.remaining_daily_usd }} pUSD
+        {{ tradingLimits.period_label ? `当前时段（${tradingLimits.period_label}）买入剩额` : '今日买入剩额' }} {{ tradingLimits.remaining_daily_usd }} pUSD
         <span v-if="remainingAfterOrder!==null"> · 提交后预计剩余 {{ remainingAfterOrder }} pUSD</span>
         <span v-if="tradingLimits.resets_at"> · 重置 {{ formatDateTime(tradingLimits.resets_at) }} UTC+8</span>
       </p>

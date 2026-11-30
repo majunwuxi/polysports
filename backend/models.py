@@ -498,18 +498,22 @@ class TradeLimitSettingsRow(Base):
     order_limit_percent: Mapped[Decimal | None] = mapped_column(Numeric)
     order_limit_floor_usd: Mapped[Decimal] = mapped_column(Numeric)
     max_daily_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+    max_morning_usd: Mapped[Decimal | None] = mapped_column(Numeric)
+    max_afternoon_usd: Mapped[Decimal | None] = mapped_column(Numeric)
 
 
 class TradeBudgetReservation(Base):
     __tablename__ = 'trade_budget_reservations'
     __table_args__ = (
         CheckConstraint('amount > 0', name='ck_trade_budget_positive'),
-        Index('ix_trade_budget_wallet_day', 'wallet_id', 'day'),
+        CheckConstraint("period IN ('am','pm')", name='ck_trade_budget_period'),
+        Index('ix_trade_budget_wallet_day_period', 'wallet_id', 'day', 'period'),
     )
 
     order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     wallet_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     day: Mapped[date] = mapped_column(Date)
+    period: Mapped[str] = mapped_column(String(2), nullable=False, server_default='pm')
     amount: Mapped[Decimal] = mapped_column(Numeric)
 
 

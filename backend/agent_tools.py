@@ -108,6 +108,7 @@ async def project_wallet_budget(wallet_id: UUID) -> dict:
         'wallet': wallet['wallet'],
         'wallet_available': str(balance),
         'daily_remaining': limits['remaining_daily_usd'],
+        'period_label': limits.get('period_label'),
         'resets_at': limits['resets_at'],
     }
 
