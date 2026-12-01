@@ -48,6 +48,7 @@ const jobKind = (kind: string) =>
       combo_reconcile: '组合对账',
       cleanup: '数据清理',
       combo_watchdog: '组合持仓巡检',
+      ou45_snapshot: '足球 O/U 4.5 价格快照',
     }) as Record<string, string>
   )[kind] || kind
 const jobStatus = (status: string) =>

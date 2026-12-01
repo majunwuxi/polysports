@@ -417,7 +417,9 @@ def queue_sync(request: Request, body: ManualSync):
 @router.get('/jobs')
 def jobs(
     request: Request,
-    kind: Literal['sync', 'result_poll', 'trade_reconcile', 'combo_reconcile', 'cleanup', 'combo_watchdog']
+    kind: Literal[
+        'sync', 'result_poll', 'trade_reconcile', 'combo_reconcile', 'cleanup', 'combo_watchdog', 'ou45_snapshot'
+    ]
     | None = None,
     status: Literal['pending', 'leased', 'done', 'cancelled', 'failed'] | None = None,
     game_id: uuid.UUID | None = None,

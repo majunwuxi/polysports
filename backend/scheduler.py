@@ -154,6 +154,27 @@ def ensure_scheduled(engine) -> None:
                     status='pending',
                 )
             )
+        from .ou45_snapshots import SNAPSHOT_SLOTS_UTC8, TZ_UTC8, snapshot_dedupe_key
+
+        now_bj = now.astimezone(TZ_UTC8)
+        for day_offset in (0, 1):
+            bj_date = now_bj.date() + timedelta(days=day_offset)
+            for slot_hour in SNAPSHOT_SLOTS_UTC8:
+                due_bj = datetime(bj_date.year, bj_date.month, bj_date.day, slot_hour, 0, 0, tzinfo=TZ_UTC8)
+                due_utc = due_bj.astimezone(UTC)
+                if due_utc < now - timedelta(minutes=15):
+                    continue
+                snap_key = snapshot_dedupe_key(bj_date, slot_hour)
+                if db.scalar(select(Job.id).where(Job.dedupe_key == snap_key)) is None:
+                    db.add(
+                        Job(
+                            id=uuid.uuid4(),
+                            kind='ou45_snapshot',
+                            dedupe_key=snap_key,
+                            due_at=due_utc,
+                            status='pending',
+                        )
+                    )
 
 
 def claim_next(engine, owner: str, lease_seconds: int = 120) -> tuple[uuid.UUID, uuid.UUID] | None:

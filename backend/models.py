@@ -294,7 +294,7 @@ class Job(Base):
     __table_args__ = (
         UniqueConstraint('dedupe_key', name='uq_jobs_dedupe'),
         CheckConstraint(
-            "kind IN ('sync','result_poll','trade_reconcile','combo_reconcile','cleanup','combo_watchdog')",
+            "kind IN ('sync','result_poll','trade_reconcile','combo_reconcile','cleanup','combo_watchdog','ou45_snapshot')",
             name='ck_jobs_kind',
         ),
         CheckConstraint("status IN ('pending','leased','done','cancelled','failed')", name='ck_jobs_status'),
@@ -303,7 +303,7 @@ class Job(Base):
             name='ck_jobs_lease',
         ),
         CheckConstraint(
-            "(kind = 'result_poll' AND watched_game_id IS NOT NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL) OR (kind = 'sync' AND watched_game_id IS NULL AND sync_run_id IS NOT NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL) OR (kind = 'trade_reconcile' AND trade_intent_id IS NOT NULL AND watched_game_id IS NULL AND sync_run_id IS NULL AND combo_rfq_id IS NULL) OR (kind = 'combo_reconcile' AND combo_rfq_id IS NOT NULL AND watched_game_id IS NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL) OR (kind = 'cleanup' AND watched_game_id IS NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL AND schedule_id IS NULL) OR (kind = 'combo_watchdog' AND watched_game_id IS NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL AND schedule_id IS NULL)",
+            "(kind = 'result_poll' AND watched_game_id IS NOT NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL) OR (kind = 'sync' AND watched_game_id IS NULL AND sync_run_id IS NOT NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL) OR (kind = 'trade_reconcile' AND trade_intent_id IS NOT NULL AND watched_game_id IS NULL AND sync_run_id IS NULL AND combo_rfq_id IS NULL) OR (kind = 'combo_reconcile' AND combo_rfq_id IS NOT NULL AND watched_game_id IS NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL) OR (kind = 'cleanup' AND watched_game_id IS NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL AND schedule_id IS NULL) OR (kind = 'combo_watchdog' AND watched_game_id IS NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL AND schedule_id IS NULL) OR (kind = 'ou45_snapshot' AND watched_game_id IS NULL AND sync_run_id IS NULL AND trade_intent_id IS NULL AND combo_rfq_id IS NULL AND schedule_id IS NULL)",
             name='ck_jobs_target',
         ),
         Index('ix_jobs_pending_due', 'due_at', 'id', postgresql_where=text("status = 'pending'")),
@@ -823,3 +823,29 @@ class RedeemRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FootballOu45Snapshot(Base):
+    """每日北京时间 19:00 / 20:00 / 21:00 足球赛事【全场总进球大小】O/U 4.5 价格快照。"""
+
+    __tablename__ = 'football_ou45_snapshots'
+    __table_args__ = (
+        UniqueConstraint('game_id', 'snapshot_date', 'slot_hour', name='uq_football_ou45_game_slot'),
+        CheckConstraint('slot_hour IN (19, 20, 21)', name='ck_football_ou45_slot_hour'),
+        CheckConstraint("status IN ('recorded','market_missing','source_error')", name='ck_football_ou45_status'),
+        Index('ix_football_ou45_date_slot', 'snapshot_date', 'slot_hour', 'captured_at'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    game_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey('games.id', ondelete='RESTRICT'), nullable=False
+    )
+    snapshot_date: Mapped[date] = mapped_column(Date, nullable=False)
+    slot_hour: Mapped[int] = mapped_column(Integer, nullable=False)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    line: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False, server_default='4.5')
+    market_question: Mapped[str | None] = mapped_column(Text)
+    over_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 6))
+    under_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 6))
+    accepting_orders: Mapped[bool | None] = mapped_column(Boolean)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(80))

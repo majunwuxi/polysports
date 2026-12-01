@@ -58,6 +58,8 @@ def fetch_work(engine, job_id, token, settings, client):
             from .trade_reconcile import fetch_order
 
             trade_id = job.trade_intent_id
+        elif job.kind == 'ou45_snapshot':
+            snapshot_now = db_now(db)
         elif job.kind != 'combo_watchdog':
             watched = db.get(WatchedGame, job.watched_game_id)
             if watched.state != 'active':
@@ -77,6 +79,10 @@ def fetch_work(engine, job_id, token, settings, client):
                     raise SourceError('binding_required')
                 provider = binding.provider
                 external_id = binding.fixture_id
+    if job.kind == 'ou45_snapshot':
+        from .ou45_snapshots import fetch_ou45_snapshots
+
+        return fetch_ou45_snapshots(engine, client, job.due_at or snapshot_now)
     if job.kind == 'combo_watchdog':
         from .combo_reconcile import fetch_combo_watchdog
 
@@ -173,6 +179,25 @@ def apply_work(
                         counts['admin_sessions'],
                         counts['auth_rate_limits'],
                         counts['audit_events'],
+                    )
+            elif job.kind == 'ou45_snapshot':
+                if error:
+                    retry_or_fail(db, job, now, error, timedelta(minutes=5))
+                else:
+                    from .ou45_snapshots import apply_ou45_snapshots, parse_snapshot_dedupe_key
+
+                    snap_date, slot_hour = parse_snapshot_dedupe_key(job.dedupe_key)
+                    counts = apply_ou45_snapshots(db, now, snap_date, slot_hour, payload or [])
+                    finish_attempt(db, job, now, 'succeeded')
+                    job.status = 'done'
+                    log.info(
+                        'ou45_snapshot date=%s slot=%02d scanned=%s recorded=%s missing=%s error=%s',
+                        snap_date.isoformat(),
+                        slot_hour,
+                        counts['scanned'],
+                        counts['recorded'],
+                        counts['missing'],
+                        counts['error'],
                     )
             elif job.kind == 'combo_watchdog':
                 if error:

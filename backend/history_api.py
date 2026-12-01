@@ -22,9 +22,12 @@ from .models import (
     AuditEvent,
     ComboLeg,
     ComboRFQ,
+    FootballOu45Snapshot,
     Game,
     Job,
+    League,
     SyncRun,
+    Team,
     TradeFill,
     TradeIntent,
     WorkerHeartbeat,
@@ -591,6 +594,190 @@ for _resource in ('games', 'trades'):
                 }
             },
         )
+
+
+OU45_HEADERS = [
+    '记录ID',
+    '快照日期（UTC+8）',
+    '时间点',
+    '采集时间（UTC+8）',
+    '联赛',
+    '主队',
+    '客队',
+    '开赛时间（UTC+8）',
+    '盘口线',
+    'Over 价格',
+    'Under 价格',
+    '接收订单',
+    '状态',
+    '错误码',
+    '市场问题',
+]
+
+
+def ou45_query(start, end, slot_hour=None):
+    query = select(FootballOu45Snapshot)
+    if start:
+        query = query.where(FootballOu45Snapshot.captured_at >= start)
+    if end:
+        query = query.where(FootballOu45Snapshot.captured_at < end)
+    if slot_hour is not None:
+        query = query.where(FootballOu45Snapshot.slot_hour == slot_hour)
+    return query
+
+
+def ou45_prefetch(db, rows):
+    game_ids = {row.game_id for row in rows}
+    games = objects_by_id(db, Game, game_ids)
+    team_ids = {g.home_team_id for g in games.values()} | {g.away_team_id for g in games.values()}
+    teams = objects_by_id(db, Team, team_ids)
+    leagues = objects_by_id(db, League, {g.league_id for g in games.values() if g.league_id})
+    return games, teams, leagues
+
+
+def ou45_row_data(row, related):
+    games, teams, leagues = related
+    game = games.get(row.game_id)
+    home = teams.get(game.home_team_id) if game else None
+    away = teams.get(game.away_team_id) if game else None
+    league = leagues.get(game.league_id) if game and game.league_id else None
+    return {
+        'id': str(row.id),
+        'game_id': str(row.game_id),
+        'snapshot_date': row.snapshot_date.isoformat(),
+        'slot_hour': row.slot_hour,
+        'captured_at': row.captured_at.isoformat(),
+        'line': str(row.line),
+        'home': (home.name_zh or home.source_name) if home else '未知主队',
+        'away': (away.name_zh or away.source_name) if away else '未知客队',
+        'league': (league.name_zh or league.name) if league else None,
+        'starts_at': game.starts_at.isoformat() if game else None,
+        'market_question': row.market_question,
+        'over_price': str(row.over_price) if row.over_price is not None else None,
+        'under_price': str(row.under_price) if row.under_price is not None else None,
+        'accepting_orders': row.accepting_orders,
+        'status': row.status,
+        'error_code': row.error_code,
+    }
+
+
+def export_ou45_row(data):
+    return [
+        data['id'],
+        data['snapshot_date'],
+        f"{data['slot_hour']:02d}:00",
+        display_time(data['captured_at']),
+        data['league'],
+        data['home'],
+        data['away'],
+        display_time(data['starts_at']),
+        data['line'],
+        data['over_price'],
+        data['under_price'],
+        '是' if data['accepting_orders'] is True else ('否' if data['accepting_orders'] is False else ''),
+        data['status'],
+        data['error_code'],
+        data['market_question'],
+    ]
+
+
+def output_ou45_rows(engine, start, end, slot_hour):
+    with Session(engine) as db:
+        rows = db.scalars(
+            ou45_query(start, end, slot_hour)
+            .order_by(FootballOu45Snapshot.captured_at.desc(), FootballOu45Snapshot.id.desc())
+            .execution_options(yield_per=200)
+        )
+        for batch in batched(rows):
+            related = ou45_prefetch(db, batch)
+            for row in batch:
+                yield safe_row(export_ou45_row(ou45_row_data(row, related)))
+
+
+@router.get('/history/ou45-snapshots', response_model=HistoryPageResponse)
+def history_ou45_snapshots(
+    request: Request,
+    start: datetime | None = Query(None, alias='from'),
+    end: datetime | None = Query(None, alias='to'),
+    slot_hour: Literal[19, 20, 21] | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = None,
+):
+    if not valid_range(start, end):
+        return auth.error(request, 422, 'VALIDATION_ERROR', '时间范围无效')
+    query = ou45_query(start, end, slot_hour)
+    try:
+        if cursor:
+            stamp, ident = page_cursor(cursor)
+            query = query.where(
+                tuple_(FootballOu45Snapshot.captured_at, FootballOu45Snapshot.id) < tuple_(stamp, ident)
+            )
+    except (ValueError, TypeError):
+        return auth.error(request, 422, 'VALIDATION_ERROR', '分页参数无效')
+    with Session(request.app.state.engine) as db:
+        rows = list(
+            db.scalars(
+                query.order_by(FootballOu45Snapshot.captured_at.desc(), FootballOu45Snapshot.id.desc()).limit(limit + 1)
+            )
+        )
+        items = rows[:limit]
+        related = ou45_prefetch(db, items)
+        return envelope(
+            request,
+            {
+                'items': [ou45_row_data(row, related) for row in items],
+                'next_cursor': cursor_encode([items[-1].captured_at.isoformat(), str(items[-1].id)])
+                if len(rows) > limit
+                else None,
+            },
+        )
+
+
+def _export_ou45(
+    request: Request,
+    extension: Literal['csv', 'xlsx'],
+    start: datetime | None = Query(None, alias='from'),
+    end: datetime | None = Query(None, alias='to'),
+    slot_hour: Literal[19, 20, 21] | None = None,
+):
+    if not valid_range(start, end):
+        return auth.error(request, 422, 'VALIDATION_ERROR', '时间范围无效')
+    rows = output_ou45_rows(request.app.state.engine, start, end, slot_hour)
+    body = csv_bytes(OU45_HEADERS, rows) if extension == 'csv' else excel_bytes(OU45_HEADERS, rows)
+    media = (
+        'text/csv; charset=utf-8'
+        if extension == 'csv'
+        else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    return StreamingResponse(
+        body,
+        media_type=media,
+        headers={
+            'Content-Disposition': f'attachment; filename="polysports-ou45-snapshots.{extension}"',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    )
+
+
+@router.get('/exports/ou45-snapshots.csv', response_class=StreamingResponse)
+def export_ou45_csv(
+    request: Request,
+    start: datetime | None = Query(None, alias='from'),
+    end: datetime | None = Query(None, alias='to'),
+    slot_hour: Literal[19, 20, 21] | None = None,
+):
+    return _export_ou45(request, 'csv', start, end, slot_hour)
+
+
+@router.get('/exports/ou45-snapshots.xlsx', response_class=StreamingResponse)
+def export_ou45_xlsx(
+    request: Request,
+    start: datetime | None = Query(None, alias='from'),
+    end: datetime | None = Query(None, alias='to'),
+    slot_hour: Literal[19, 20, 21] | None = None,
+):
+    return _export_ou45(request, 'xlsx', start, end, slot_hour)
 
 
 @router.get('/system/status')
