@@ -4,6 +4,7 @@ import { session, logout, clearSession, ApiError } from '../auth'
 import { api } from '../api'
 import { useRoute, useRouter } from 'vue-router'
 import { formatDateTimeSeconds } from '../utils/format'
+import { computeAutoBudget, trimDecimal } from '../utils/budget'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
 
@@ -95,19 +96,37 @@ const comboLimits = ref<{
   period_label?: string | null
   remaining_daily_usd?: string | null
 } | null>(null)
+const quantityTouched = ref(false)
 let comboLimitsRevision = 0
 
 async function loadComboLimits() {
   const revision = ++comboLimitsRevision
   comboLimits.value = null
   if (!wallet.value || direction.value !== 'BUY') return
+  const currentWallet = wallet.value
   try {
-    const data = await api('/wallets/' + encodeURIComponent(wallet.value) + '/trade-limits')
-    if (revision === comboLimitsRevision) comboLimits.value = data
+    const [data, walletStatus] = await Promise.all([
+      api('/wallets/' + encodeURIComponent(currentWallet) + '/trade-limits'),
+      api('/wallets/' + encodeURIComponent(currentWallet) + '/status').catch(() => null),
+    ])
+    if (revision !== comboLimitsRevision) return
+    comboLimits.value = data
+    if (!closeOriginal.value && route.query.draft === undefined && (!quantityTouched.value || !quantity.value)) {
+      const suggested = computeAutoBudget({
+        balance: walletStatus?.collateral_balance,
+        percent: data?.order_limit_percent,
+        floor: data?.order_limit_floor_usd,
+        remaining: data?.remaining_daily_usd,
+      })
+      if (suggested) quantity.value = suggested
+    }
   } catch {
     /* The server still validates limits on submit. */
   }
 }
+watch(wallet, () => {
+  quantityTouched.value = false
+})
 watch([wallet, direction], loadComboLimits)
 
 async function load(more = false) {
@@ -651,6 +670,7 @@ onUnmounted(() => {
                   v-model="quantity"
                   inputmode="decimal"
                   :placeholder="direction === 'BUY' ? '输入最高投入金额，例如 10' : '输入出售组合份额'"
+                  @input="quantityTouched = true"
                 >
                 <span class="combo-amount-unit">{{ direction === 'BUY' ? 'pUSD' : '份' }}</span>
               </div>
@@ -666,7 +686,7 @@ onUnmounted(() => {
               </p>
               <p v-if="comboLimits?.remaining_daily_usd != null" class="combo-daily-left">
                 <span>{{ comboLimits.period_label ? `本时段（${comboLimits.period_label}）买入剩额` : '今日买入剩额' }}</span>
-                <strong>{{ comboLimits.remaining_daily_usd }} pUSD</strong>
+                <strong>{{ trimDecimal(comboLimits.remaining_daily_usd) }} pUSD</strong>
               </p>
             </div>
 

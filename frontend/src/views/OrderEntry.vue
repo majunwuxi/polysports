@@ -3,6 +3,7 @@ import {onMounted,ref,watch,computed} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {session,logout,clearSession,ApiError} from '../auth'
 import {api} from '../api'
+import {computeAutoBudget} from '../utils/budget'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
 import OrderPendingPanel from '../components/OrderPendingPanel.vue'
@@ -32,14 +33,29 @@ const side=ref('BUY'),price=ref(''),size=ref(''),budget=ref(''),inputMode=ref<'a
 const book=ref<any>(null),context=ref<any>(null),closeContext=ref<any>(null)
 const message=ref(''),busy=ref(false),result=ref<any>(null),pending=ref<any>(null),clearAcknowledged=ref(false)
 const tradingLimits=ref<any>(null)
+const budgetTouched=ref(false)
 let limitsRevision=0
 async function loadTradingLimits(){
   const revision=++limitsRevision
   tradingLimits.value=null
   if(!wallet.value||closing.value)return
+  const currentWallet=wallet.value
   try{
-    const limits=await api('/wallets/'+encodeURIComponent(wallet.value)+'/trade-limits')
-    if(revision===limitsRevision)tradingLimits.value=limits
+    const [limits,walletStatus]=await Promise.all([
+      api('/wallets/'+encodeURIComponent(currentWallet)+'/trade-limits'),
+      api('/wallets/'+encodeURIComponent(currentWallet)+'/status').catch(()=>null),
+    ])
+    if(revision!==limitsRevision)return
+    tradingLimits.value=limits
+    if(side.value==='BUY'&&inputMode.value==='amount'&&(!budgetTouched.value||!budget.value)){
+      const suggested=computeAutoBudget({
+        balance:walletStatus?.collateral_balance,
+        percent:limits?.order_limit_percent,
+        floor:limits?.order_limit_floor_usd,
+        remaining:limits?.remaining_daily_usd,
+      })
+      if(suggested)budget.value=suggested
+    }
   }catch{
     if(revision===limitsRevision)tradingLimits.value=null
   }
@@ -217,7 +233,7 @@ async function signOut(){
   try{await logout();await router.replace('/login')}
   catch(e){if(e instanceof ApiError&&e.status===401){clearSession();await router.replace('/login')}else message.value='退出请求未确认，请重试。'}
 }
-watch(wallet,loadTradingLimits)
+watch(wallet,()=>{budgetTouched.value=false;void loadTradingLimits()})
 onMounted(()=>{
   const reference=props.selection?.reference ?? route.query.reference
   if(!closing.value&&typeof reference==='string'&&/^(?:0?\.\d{1,18})$/.test(reference)&&Number(reference)>0&&Number(reference)<1)price.value=reference
@@ -252,7 +268,7 @@ watch(()=>[linkId.value,outcomeId.value,closing.value],()=>{context.value=null;b
       :busy="busy || refreshing" :pending="pending" :estimated-notional="orderNotional" :previous-price="priceChange" :market-url="selection?.marketUrl"
       :trading-limits="tradingLimits" :wallet-check="walletCheck?.id===wallet ? walletCheck : undefined" @check-wallet="checkWallet" @refresh="refreshBook"
       v-model:wallet="wallet" v-model:side="side" v-model:price="price" v-model:size="size"
-      v-model:budget="budget" v-model:input-mode="inputMode" @submit="submit" />
+      :budget="budget" @update:budget="val=>{budget=val;budgetTouched=true}" v-model:input-mode="inputMode" @submit="submit" />
 
     <OrderResultPanel v-if="result" :result="result" />
   </div>
