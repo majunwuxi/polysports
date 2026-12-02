@@ -212,6 +212,8 @@
 .match-orders .match-order-card{margin-top:10px;padding:13px 15px;border:1px solid #e3ece5;border-radius:10px;background:#f8fbf9}
 .match-orders .match-order-card>strong{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:#244638}
 .match-orders .match-order-card>p{margin:5px 0 0;font-size:12.5px;line-height:1.65;color:#53675c}
+.match-orders .match-order-card>p.other-match-leg{margin:6px 0 0;padding:5px 9px;border-radius:7px;background:#eef4ff;border:1px solid #c9dbfc;border-left:3px solid #2b6cb0;color:#1e429f;font-weight:500}
+.match-orders .match-order-card .other-match-tag{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:4px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:700;vertical-align:baseline}
 .match-orders .match-order-card .result-badge{margin-left:2px}
 @media(max-width:600px){.summary-scoreboard{min-width:0;margin:0 4px;padding:6px 10px}.summary-scoreboard .game-score-line strong{font-size:22px}}
 .team-maintain{margin-top:2px;font-size:11px;font-weight:600}

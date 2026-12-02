@@ -11,14 +11,14 @@ const router=createRouter({history:createMemoryHistory(),routes:[{path:'/sports/
 beforeEach(async()=>{await router.push('/sports/nba');await router.isReady();HTMLDialogElement.prototype.showModal=function(){this.open=true};HTMLDialogElement.prototype.close=function(){this.open=false}})
 afterEach(()=>vi.unstubAllGlobals())
 
-it('只显示本场单场订单和组合腿',async()=>{
+it('显示本场单场订单和组合腿，并以特别样式标注组合中的其他场次及其胜负',async()=>{
   const fetchMock=vi.fn((url:string)=>{
     if(url.startsWith('/api/v1/games?'))return Promise.resolve(json({items:[game],next_cursor:null}))
     if(url.includes('/sync-runs'))return Promise.resolve(json({items:[]}))
     if(url.includes('/live-markets'))return Promise.resolve(json({events:[],observed_at:'2026-11-14T00:00:00Z'}))
     if(url.includes('/result-binding'))return Promise.resolve(json(null))
     if(url.includes('/trade-intents?'))return Promise.resolve(json({items:[{id:'one',side:'BUY',state:'partially_filled',market_question:'模拟市场',outcome_label:'模拟主队',limit_price:'0.5',size:'2',matched_size:'1',created_at:'2026-11-14T00:00:00Z'}],next_cursor:null}))
-    if(url.includes('/combo-rfqs?'))return Promise.resolve(json({items:[{id:'combo',state:'confirmed',direction:'BUY',quantity:'1.000000000000000000',quote:{price:'0.636200000000000000',total_required:'1.000000000000000000'},buy_summary:{size:'1.54376',price:'0.636201',cost:'0.982141',estimated:false},created_at:'2026-11-14T00:00:00Z',legs:[{game_id:'mock-game',outcome_id:'a',market_question:'本场胜负',outcome_label:'模拟主队'},{game_id:'other',outcome_id:'b',market_question:'其他比赛',outcome_label:'不应显示'}]}],next_cursor:null}))
+    if(url.includes('/combo-rfqs?'))return Promise.resolve(json({items:[{id:'combo',state:'confirmed',direction:'BUY',quantity:'1.000000000000000000',quote:{price:'0.636200000000000000',total_required:'1.000000000000000000'},buy_summary:{size:'1.54376',price:'0.636201',cost:'0.982141',estimated:false},created_at:'2026-11-14T00:00:00Z',legs:[{game_id:'mock-game',outcome_id:'a',market_question:'本场胜负',outcome_label:'模拟主队',result_won:true},{game_id:'other',outcome_id:'b',home:'湖人',away:'凯尔特人',market_question:'其他比赛',outcome_label:'湖人胜',home_score:102,away_score:110,result_won:false}]}],next_cursor:null}))
     return Promise.resolve(json(game))
   })
   vi.stubGlobal('fetch',fetchMock)
@@ -33,7 +33,14 @@ it('只显示本场单场订单和组合腿',async()=>{
     .toEqual(['1.54376 份','0.636201 pUSD/份','0.982141 pUSD'])
   expect(section.text()).not.toContain('1.000000000000000000')
   expect(section.text()).not.toContain('0.636200000000000000')
-  expect(section.text()).not.toContain('其他比赛')
+  const otherLeg=section.get('.other-match-leg')
+  expect(otherLeg.get('.other-match-tag').text()).toBe('其他场次')
+  expect(otherLeg.text()).toContain('湖人 对 凯尔特人')
+  expect(otherLeg.text()).toContain('其他比赛')
+  expect(otherLeg.text()).toContain('湖人胜')
+  expect(otherLeg.text()).toContain('102 : 110')
+  expect(otherLeg.get('.result-badge.result-loss').text()).toBe('选项失败')
+  expect(section.findAll('.result-badge.result-win').map(item=>item.text())).toContain('选项获胜')
   expect(fetchMock.mock.calls.some(([url])=>url.includes('/combo-rfqs?')&&url.includes('game_id=mock-game')&&url.includes('state=confirmed'))).toBe(true)
   view.unmount()
 })
