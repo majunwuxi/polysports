@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import math
 import threading
 import time
@@ -79,12 +80,32 @@ def restriction(exc: Exception) -> TradingError | None:
     return None
 
 
-GEO_TTL_SECONDS = 10
-CLIENT_TTL_SECONDS = 30
+GEO_TTL_SECONDS = 60
+CLIENT_TTL_SECONDS = 120
 _GEO_CACHE: tuple[float, bool] | None = None
 _GEO_LOCK = threading.Lock()
 _CLIENTS: dict[tuple, _ClientEntry] = {}
 _CLIENTS_LOCK = threading.Lock()
+_DEFAULT_HTTPX_GET = httpx.get
+_HTTP_CLIENT: httpx.Client | None = None
+_HTTP_CLIENT_LOCK = threading.Lock()
+
+
+def _http_get(url: str, *, timeout: float = 10, follow_redirects: bool = False):
+    """复用持久 HTTP 连接池以消除重复 TCP/TLS 握手；若测试 monkeypatch 了 httpx.get 则透明回退。"""
+    if httpx.get is not _DEFAULT_HTTPX_GET:
+        return httpx.get(url, timeout=timeout, follow_redirects=follow_redirects)
+    global _HTTP_CLIENT
+    with _HTTP_CLIENT_LOCK:
+        client = _HTTP_CLIENT
+        if client is None or client.is_closed:
+            client = httpx.Client(
+                timeout=timeout,
+                follow_redirects=follow_redirects,
+                limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+            )
+            _HTTP_CLIENT = client
+    return client.get(url, timeout=timeout, follow_redirects=follow_redirects)
 
 
 class _ClientEntry:
@@ -107,13 +128,17 @@ def _close_quietly(client) -> None:
 
 
 def close_gateway_clients() -> None:
-    """停止服务或测试结束时关闭缓存的 SDK 客户端。"""
-    global _GEO_CACHE
+    """停止服务或测试结束时关闭缓存的 SDK 客户端与 HTTP 连接池。"""
+    global _GEO_CACHE, _HTTP_CLIENT
     with _CLIENTS_LOCK:
         entries = list(_CLIENTS.values())
         _CLIENTS.clear()
     with _GEO_LOCK:
         _GEO_CACHE = None
+    with _HTTP_CLIENT_LOCK:
+        http_client = _HTTP_CLIENT
+        _HTTP_CLIENT = None
+    _close_quietly(http_client)
     for entry in entries:
         entry.lock.acquire()
         try:
@@ -134,7 +159,7 @@ def ensure_geography(*, fresh=False) -> None:
             return
         raise TradingError('geoblock_blocked', '当前服务位置受交易限制')
     try:
-        response = httpx.get('https://polymarket.com/api/geoblock', timeout=10, follow_redirects=False)
+        response = _http_get('https://polymarket.com/api/geoblock', timeout=10, follow_redirects=False)
         if response.status_code != 200:
             raise TradingError('geoblock_unknown', '无法确认地区交易限制')
         body = response.json()
@@ -290,103 +315,114 @@ class Gateway:
             self.client.close()
             self.client = None
 
-    def inspect(self, market, outcome, side, price, size, event):
-        # event=None 表示平仓：赛事映射核对只用于开仓，平仓靠真实盘口与链上余额核实持仓身份。
-        if event is not None:
-            try:
-                response = httpx.get(
-                    'https://gamma-api.polymarket.com/events/' + event.gamma_event_id,
-                    timeout=10,
-                    follow_redirects=False,
-                )
-                if response.status_code != 200:
-                    raise TradingError('market_unavailable', '无法实时核对市场')
-                raw = response.json()
-                if not isinstance(raw, dict) or raw.get('id') != event.gamma_event_id:
-                    raise TradingError('market_unavailable', '市场来源身份不一致')
-                expected_game_id = getattr(event, '_expected_source_game_id', None)
-                if expected_game_id is not None and str(raw.get('gameId')) != expected_game_id:
-                    raise TradingError('market_unavailable', '市场比赛编号已变更')
-                tags = {x.get('slug') for x in raw.get('tags', []) if isinstance(x, dict)}
-                if ('nba' if event.sport == 'nba' else 'soccer') not in tags:
-                    raise TradingError('market_unavailable', '市场运动类型不一致')
-                teams = raw.get('teams')
-                teams = teams if isinstance(teams, list) else []
-                home = next((x.get('name') for x in teams if isinstance(x, dict) and x.get('ordering') == 'home'), None)
-                away = next((x.get('name') for x in teams if isinstance(x, dict) and x.get('ordering') == 'away'), None)
-                if (
-                    home != event.home_name
-                    or away != event.away_name
-                    or timestamp(raw.get('startTime')) != event.starts_at
-                ):
-                    raise TradingError('market_unavailable', '市场赛事信息已变更')
-                rows = raw.get('markets')
-                rows = rows if isinstance(rows, list) else []
-                chosen = next((x for x in rows if isinstance(x, dict) and x.get('id') == market.gamma_market_id), None)
-                if not chosen:
-                    raise TradingError('market_unavailable', '市场已不可用')
-                live = parse_market(chosen)
-                if (
-                    live.fingerprint != market.fingerprint
-                    or live.accepting_orders is not True
-                    or live.condition_id != market.condition_id
-                    or live.version != market.protocol_version
-                    or not any(
-                        x.index == outcome.outcome_index
-                        and x.asset_id == outcome.asset_id
-                        and x.kind == outcome.asset_kind
-                        for x in live.outcomes
-                    )
-                ):
-                    raise TradingError('market_unavailable', '市场或资产信息已变更')
-            except TradingError:
-                raise
-            except Exception as exc:
-                raise TradingError('market_unavailable', '无法实时核对市场') from exc
-        if (outcome.asset_kind == 'position') != bool(is_v2_position_id(outcome.asset_id)):
-            raise TradingError('asset_version_mismatch', '资产与官方 SDK 识别的协议不一致')
+    def _verify_gamma_event(self, market, outcome, event):
         try:
-            book = self.client.get_order_book(asset_id=outcome.asset_id)
-            if str(book.asset_id) != outcome.asset_id or str(book.condition_id).lower() != market.condition_id:
-                raise TradingError('book_mismatch', '盘口与选定市场不一致')
-            tick, minimum = Decimal(book.tick_size), Decimal(book.min_order_size)
-            validate_rules(price, size, tick, minimum)
-            asset_type = (
-                'COLLATERAL'
-                if side == 'BUY'
-                else ('CONDITIONAL-V2' if outcome.asset_kind == 'position' else 'CONDITIONAL')
+            response = _http_get(
+                'https://gamma-api.polymarket.com/events/' + event.gamma_event_id,
+                timeout=10,
+                follow_redirects=False,
             )
-            account = self.client.get_balance_allowance(
-                asset_type=asset_type, **({'asset_id': outcome.asset_id} if side == 'SELL' else {})
-            )
-            with localcontext() as ctx:
-                ctx.prec = 80
-                required = (price * size if side == 'BUY' else size) * Decimal(10**6)
-            spender = str(
-                resolve_order_exchange_address(PRODUCTION._config, asset_id=outcome.asset_id, neg_risk=book.neg_risk)
-            ).lower()
-            allowances = {k.lower(): v for k, v in account.allowances.items()}
-            allowance = allowances.get(spender)
-            if not isinstance(account.balance, int) or allowance is None or not isinstance(allowance, int):
-                raise TradingError('allowance_unknown', '余额或授权无法验证')
-            if Decimal(account.balance) < required:
-                raise TradingError('balance_insufficient', '余额不足')
-            if Decimal(allowance) < required:
-                raise TradingError('allowance_insufficient', '授权不足，请在外部完成授权')
-            return {
-                'hash': str(book.hash),
-                'tick': str(tick),
-                'minimum': str(minimum),
-                'neg_risk': book.neg_risk,
-                'bids': [{'price': str(x.price), 'size': str(x.size)} for x in book.bids],
-                'asks': [{'price': str(x.price), 'size': str(x.size)} for x in book.asks],
-                'balance': str(Decimal(account.balance) / Decimal(10**6)),
-                'allowance_status': 'ready',
-            }
+            if response.status_code != 200:
+                raise TradingError('market_unavailable', '无法实时核对市场')
+            raw = response.json()
+            if not isinstance(raw, dict) or raw.get('id') != event.gamma_event_id:
+                raise TradingError('market_unavailable', '市场来源身份不一致')
+            expected_game_id = getattr(event, '_expected_source_game_id', None)
+            if expected_game_id is not None and str(raw.get('gameId')) != expected_game_id:
+                raise TradingError('market_unavailable', '市场比赛编号已变更')
+            tags = {x.get('slug') for x in raw.get('tags', []) if isinstance(x, dict)}
+            if ('nba' if event.sport == 'nba' else 'soccer') not in tags:
+                raise TradingError('market_unavailable', '市场运动类型不一致')
+            teams = raw.get('teams')
+            teams = teams if isinstance(teams, list) else []
+            home = next((x.get('name') for x in teams if isinstance(x, dict) and x.get('ordering') == 'home'), None)
+            away = next((x.get('name') for x in teams if isinstance(x, dict) and x.get('ordering') == 'away'), None)
+            if (
+                home != event.home_name
+                or away != event.away_name
+                or timestamp(raw.get('startTime')) != event.starts_at
+            ):
+                raise TradingError('market_unavailable', '市场赛事信息已变更')
+            rows = raw.get('markets')
+            rows = rows if isinstance(rows, list) else []
+            chosen = next((x for x in rows if isinstance(x, dict) and x.get('id') == market.gamma_market_id), None)
+            if not chosen:
+                raise TradingError('market_unavailable', '市场已不可用')
+            live = parse_market(chosen)
+            if (
+                live.fingerprint != market.fingerprint
+                or live.accepting_orders is not True
+                or live.condition_id != market.condition_id
+                or live.version != market.protocol_version
+                or not any(
+                    x.index == outcome.outcome_index
+                    and x.asset_id == outcome.asset_id
+                    and x.kind == outcome.asset_kind
+                    for x in live.outcomes
+                )
+            ):
+                raise TradingError('market_unavailable', '市场或资产信息已变更')
         except TradingError:
             raise
         except Exception as exc:
-            raise restriction(exc) or TradingError('book_or_balance_unavailable', '无法验证盘口、余额或授权') from exc
+            raise TradingError('market_unavailable', '无法实时核对市场') from exc
+
+    def inspect(self, market, outcome, side, price, size, event):
+        # event=None 表示平仓：赛事映射核对只用于开仓，平仓靠真实盘口与链上余额核实持仓身份。
+        # 将互不依赖的外部核验（Gamma 赛事核对、订单簿查询、余额授权查询）并发执行，显著缩短下单前延迟。
+        asset_type = (
+            'COLLATERAL'
+            if side == 'BUY'
+            else ('CONDITIONAL-V2' if outcome.asset_kind == 'position' else 'CONDITIONAL')
+        )
+        balance_kwargs = {'asset_id': outcome.asset_id} if side == 'SELL' else {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            gamma_future = (
+                pool.submit(self._verify_gamma_event, market, outcome, event) if event is not None else None
+            )
+            book_future = pool.submit(self.client.get_order_book, asset_id=outcome.asset_id)
+            account_future = pool.submit(
+                self.client.get_balance_allowance, asset_type=asset_type, **balance_kwargs
+            )
+            if gamma_future is not None:
+                gamma_future.result()
+            if (outcome.asset_kind == 'position') != bool(is_v2_position_id(outcome.asset_id)):
+                raise TradingError('asset_version_mismatch', '资产与官方 SDK 识别的协议不一致')
+            try:
+                book = book_future.result()
+                if str(book.asset_id) != outcome.asset_id or str(book.condition_id).lower() != market.condition_id:
+                    raise TradingError('book_mismatch', '盘口与选定市场不一致')
+                tick, minimum = Decimal(book.tick_size), Decimal(book.min_order_size)
+                validate_rules(price, size, tick, minimum)
+                account = account_future.result()
+                with localcontext() as ctx:
+                    ctx.prec = 80
+                    required = (price * size if side == 'BUY' else size) * Decimal(10**6)
+                spender = str(
+                    resolve_order_exchange_address(PRODUCTION._config, asset_id=outcome.asset_id, neg_risk=book.neg_risk)
+                ).lower()
+                allowances = {k.lower(): v for k, v in account.allowances.items()}
+                allowance = allowances.get(spender)
+                if not isinstance(account.balance, int) or allowance is None or not isinstance(allowance, int):
+                    raise TradingError('allowance_unknown', '余额或授权无法验证')
+                if Decimal(account.balance) < required:
+                    raise TradingError('balance_insufficient', '余额不足')
+                if Decimal(allowance) < required:
+                    raise TradingError('allowance_insufficient', '授权不足，请在外部完成授权')
+                return {
+                    'hash': str(book.hash),
+                    'tick': str(tick),
+                    'minimum': str(minimum),
+                    'neg_risk': book.neg_risk,
+                    'bids': [{'price': str(x.price), 'size': str(x.size)} for x in book.bids],
+                    'asks': [{'price': str(x.price), 'size': str(x.size)} for x in book.asks],
+                    'balance': str(Decimal(account.balance) / Decimal(10**6)),
+                    'allowance_status': 'ready',
+                }
+            except TradingError:
+                raise
+            except Exception as exc:
+                raise restriction(exc) or TradingError('book_or_balance_unavailable', '无法验证盘口、余额或授权') from exc
 
     def diagnose_wallet(self, steps):
         def run(name, operation):

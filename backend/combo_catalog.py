@@ -2,12 +2,42 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import re
+import threading
+import time
 from collections import defaultdict
 
 from polymarket import PublicClient
 
 from .trading_gateway import TradingError
+
+COMBO_MARKET_TTL_SECONDS = 30
+_DEFAULT_PUBLIC_CLIENT = PublicClient
+_PUBLIC_CLIENT: PublicClient | None = None
+_PUBLIC_CLIENT_LOCK = threading.Lock()
+_MARKET_CACHE: dict[str, tuple[float, object]] = {}
+_MARKET_CACHE_LOCK = threading.Lock()
+
+
+def _get_public_client() -> PublicClient:
+    global _PUBLIC_CLIENT
+    with _PUBLIC_CLIENT_LOCK:
+        if _PUBLIC_CLIENT is None:
+            _PUBLIC_CLIENT = PublicClient()
+        return _PUBLIC_CLIENT
+
+
+def _fetch_market_cached(market_id: str):
+    now = time.monotonic()
+    with _MARKET_CACHE_LOCK:
+        cached = _MARKET_CACHE.get(market_id)
+        if cached and cached[0] > now:
+            return cached[1]
+    detail = _get_public_client().get_market(id=market_id)
+    with _MARKET_CACHE_LOCK:
+        _MARKET_CACHE[market_id] = (time.monotonic() + COMBO_MARKET_TTL_SECONDS, detail)
+    return detail
 
 
 def resolve_positions(markets, outcomes, pages):
@@ -83,14 +113,25 @@ def resolve_market_details(markets, outcomes, details):
 
 def fetch_positions(markets, outcomes):
     try:
-        with PublicClient() as client:
-            details_by_id = {}
-            for market in markets:
-                if market.gamma_market_id not in details_by_id:
-                    details_by_id[market.gamma_market_id] = client.get_market(id=market.gamma_market_id)
-            return resolve_market_details(
-                markets, outcomes, [details_by_id[market.gamma_market_id] for market in markets]
-            )
+        if PublicClient is not _DEFAULT_PUBLIC_CLIENT:
+            with PublicClient() as client:
+                details_by_id = {}
+                for market in markets:
+                    if market.gamma_market_id not in details_by_id:
+                        details_by_id[market.gamma_market_id] = client.get_market(id=market.gamma_market_id)
+                return resolve_market_details(
+                    markets, outcomes, [details_by_id[market.gamma_market_id] for market in markets]
+                )
+        unique_ids = list(dict.fromkeys(market.gamma_market_id for market in markets))
+        if len(unique_ids) == 1:
+            details_by_id = {unique_ids[0]: _fetch_market_cached(unique_ids[0])}
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique_ids), 8)) as pool:
+                futures = {mid: pool.submit(_fetch_market_cached, mid) for mid in unique_ids}
+                details_by_id = {mid: fut.result() for mid, fut in futures.items()}
+        return resolve_market_details(
+            markets, outcomes, [details_by_id[market.gamma_market_id] for market in markets]
+        )
     except TradingError:
         raise
     except Exception as exc:

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import {onMounted,ref,watch,computed} from 'vue'
+import {onMounted,onUnmounted,ref,watch,computed} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {session,logout,clearSession,ApiError} from '../auth'
 import {api} from '../api'
 import {computeAutoBudget} from '../utils/budget'
+import {subscribeClobBook} from '../utils/clobBookWs'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
 import OrderPendingPanel from '../components/OrderPendingPanel.vue'
@@ -234,10 +235,24 @@ async function signOut(){
   catch(e){if(e instanceof ApiError&&e.status===401){clearSession();await router.replace('/login')}else message.value='退出请求未确认，请重试。'}
 }
 watch(wallet,()=>{budgetTouched.value=false;void loadTradingLimits()})
+let stopBookWs: (() => void) | null = null
+const bookAssetId=computed(()=>!closing.value && typeof book.value?.asset_id==='string' ? book.value.asset_id : '')
+watch(bookAssetId,(assetId)=>{
+  if(stopBookWs){stopBookWs();stopBookWs=null}
+  if(!assetId)return
+  stopBookWs=subscribeClobBook(assetId,(patch)=>{
+    if(book.value && book.value.asset_id===assetId){
+      book.value={...book.value,bids:patch.bids,asks:patch.asks}
+    }
+  })
+})
 onMounted(()=>{
   const reference=props.selection?.reference ?? route.query.reference
   if(!closing.value&&typeof reference==='string'&&/^(?:0?\.\d{1,18})$/.test(reference)&&Number(reference)>0&&Number(reference)<1)price.value=reference
   void restorePending()
+})
+onUnmounted(()=>{
+  if(stopBookWs){stopBookWs();stopBookWs=null}
 })
 watch(()=>[linkId.value,outcomeId.value,closing.value],()=>{context.value=null;book.value=null;result.value=null;load()},{immediate:true})
 </script>

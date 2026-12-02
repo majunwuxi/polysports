@@ -684,6 +684,7 @@ def public_book(request: Request, outcome_id: uuid.UUID):
             request,
             {
                 'outcome_id': str(outcome_id),
+                'asset_id': asset_id,
                 'bids': levels('bids'),
                 'asks': levels('asks'),
                 'tick_size': str(tick),

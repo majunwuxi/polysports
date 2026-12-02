@@ -267,47 +267,70 @@ class DirectSelection(BaseModel):
     outcome_label: str = Field(min_length=1, max_length=300)
 
 
+SELECTION_REFRESH_FRESH_SECONDS = 60
+
+
+def _find_valid_selection(db: Session, game_id: uuid.UUID, body: DirectSelection):
+    row = db.execute(
+        select(MarketLink, MarketOutcome)
+        .join(PolyMarket, MarketLink.market_id == PolyMarket.id)
+        .join(PolyEvent, PolyMarket.poly_event_id == PolyEvent.id)
+        .join(MarketOutcome, MarketOutcome.market_id == PolyMarket.id)
+        .where(
+            MarketLink.game_id == game_id,
+            PolyEvent.gamma_event_id == body.event_id,
+            PolyMarket.gamma_market_id == body.market_id,
+            MarketOutcome.outcome_index == body.outcome_index,
+        )
+    ).one_or_none()
+    if not row:
+        return None
+    link, outcome = row
+    market = db.get(PolyMarket, link.market_id)
+    if (
+        not market
+        or outcome.label != body.outcome_label
+        or market.accepting_orders is not True
+        or market.protocol_version not in ('v1', 'v2')
+    ):
+        return None
+    return link.id, outcome.id
+
+
 @router.post('/games/{game_id}/prepare-selection')
 def prepare_selection(request: Request, game_id: uuid.UUID, body: DirectSelection):
-    """从展示选项重新获取市场证据；本接口不发送订单。"""
+    """从展示选项获取市场证据；若近期已刷新且本地映射有效则直接复用，避免重复拉取 Gamma；本接口不发送订单。"""
     engine = request.app.state.engine
+    cached_ids: tuple[uuid.UUID, uuid.UUID] | None = None
     with Session(engine) as db:
         game = db.get(Game, game_id)
         if not game:
             return auth.error(request, 404, 'NOT_FOUND', '赛事不存在')
         if game.provider != 'polymarket':
             return auth.error(request, 409, 'SOURCE_UNSUPPORTED', '该赛事不能直接选择市场')
-    state = begin_refresh(engine, game_id)
-    if state != 'started':
-        return auth.error(request, 409, 'MARKET_REFRESH_BUSY', '市场正在刷新，请稍后重试')
-    refresh_game(engine, game_id)
-    with Session(engine) as db:
         refresh = db.get(MarketRefresh, game_id)
-        if not refresh or refresh.status != 'succeeded':
-            return auth.error(request, 503, 'MARKET_REFRESH_FAILED', '市场核验失败，请刷新后重试')
-        row = db.execute(
-            select(MarketLink, MarketOutcome)
-            .join(PolyMarket, MarketLink.market_id == PolyMarket.id)
-            .join(PolyEvent, PolyMarket.poly_event_id == PolyEvent.id)
-            .join(MarketOutcome, MarketOutcome.market_id == PolyMarket.id)
-            .where(
-                MarketLink.game_id == game_id,
-                PolyEvent.gamma_event_id == body.event_id,
-                PolyMarket.gamma_market_id == body.market_id,
-                MarketOutcome.outcome_index == body.outcome_index,
-            )
-        ).one_or_none()
-        if not row:
-            return auth.error(request, 409, 'SELECTION_CHANGED', '市场或选项已变化，请刷新后重试')
-        link, outcome = row
-        market = db.get(PolyMarket, link.market_id)
         if (
-            outcome.label != body.outcome_label
-            or market.accepting_orders is not True
-            or market.protocol_version not in ('v1', 'v2')
+            refresh
+            and refresh.status == 'succeeded'
+            and refresh.finished_at is not None
+            and (db_now(db) - refresh.finished_at).total_seconds() <= SELECTION_REFRESH_FRESH_SECONDS
         ):
-            return auth.error(request, 409, 'SELECTION_CHANGED', '市场或选项不可用，请刷新后重试')
-        link_id, outcome_id = link.id, outcome.id
+            cached_ids = _find_valid_selection(db, game_id, body)
+    if cached_ids is not None:
+        link_id, outcome_id = cached_ids
+    else:
+        state = begin_refresh(engine, game_id)
+        if state != 'started':
+            return auth.error(request, 409, 'MARKET_REFRESH_BUSY', '市场正在刷新，请稍后重试')
+        refresh_game(engine, game_id)
+        with Session(engine) as db:
+            refresh = db.get(MarketRefresh, game_id)
+            if not refresh or refresh.status != 'succeeded':
+                return auth.error(request, 503, 'MARKET_REFRESH_FAILED', '市场核验失败，请刷新后重试')
+            found = _find_valid_selection(db, game_id, body)
+            if not found:
+                return auth.error(request, 409, 'SELECTION_CHANGED', '市场或选项已变化，请刷新后重试')
+            link_id, outcome_id = found
     result = confirm(request, link_id)
     if not isinstance(result, dict):
         return result
