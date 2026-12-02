@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from collections import defaultdict
+from decimal import Decimal, InvalidOperation
 
 from polymarket import PublicClient
 
@@ -111,28 +112,53 @@ def resolve_market_details(markets, outcomes, details):
     return result
 
 
-def fetch_positions(markets, outcomes):
+def _parse_reference_price(value) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
     try:
-        if PublicClient is not _DEFAULT_PUBLIC_CLIENT:
-            with PublicClient() as client:
-                details_by_id = {}
-                for market in markets:
-                    if market.gamma_market_id not in details_by_id:
-                        details_by_id[market.gamma_market_id] = client.get_market(id=market.gamma_market_id)
-                return resolve_market_details(
-                    markets, outcomes, [details_by_id[market.gamma_market_id] for market in markets]
-                )
-        unique_ids = list(dict.fromkeys(market.gamma_market_id for market in markets))
-        if len(unique_ids) == 1:
-            details_by_id = {unique_ids[0]: _fetch_market_cached(unique_ids[0])}
-        else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique_ids), 8)) as pool:
-                futures = {mid: pool.submit(_fetch_market_cached, mid) for mid in unique_ids}
-                details_by_id = {mid: fut.result() for mid, fut in futures.items()}
-        return resolve_market_details(
-            markets, outcomes, [details_by_id[market.gamma_market_id] for market in markets]
-        )
+        price = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    if not price.is_finite() or price <= 0 or price >= 1:
+        return None
+    return price
+
+
+def _fetch_details_for_markets(markets):
+    if PublicClient is not _DEFAULT_PUBLIC_CLIENT:
+        with PublicClient() as client:
+            details_by_id = {}
+            for market in markets:
+                if market.gamma_market_id not in details_by_id:
+                    details_by_id[market.gamma_market_id] = client.get_market(id=market.gamma_market_id)
+            return [details_by_id[market.gamma_market_id] for market in markets]
+    unique_ids = list(dict.fromkeys(market.gamma_market_id for market in markets))
+    if len(unique_ids) == 1:
+        details_by_id = {unique_ids[0]: _fetch_market_cached(unique_ids[0])}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique_ids), 8)) as pool:
+            futures = {mid: pool.submit(_fetch_market_cached, mid) for mid in unique_ids}
+            details_by_id = {mid: fut.result() for mid, fut in futures.items()}
+    return [details_by_id[market.gamma_market_id] for market in markets]
+
+
+def fetch_positions_and_prices(markets, outcomes):
+    """获取各腿的 Combo position ID 与下单时单腿参考价快照（参考价缺失时为 None）。"""
+    try:
+        details = _fetch_details_for_markets(markets)
+        positions = resolve_market_details(markets, outcomes, details)
+        prices: dict = {}
+        for outcome, detail in zip(outcomes, details, strict=True):
+            choices = (detail.outcomes.yes, detail.outcomes.no)
+            selected = choices[outcome.outcome_index]
+            prices[outcome.id] = _parse_reference_price(getattr(selected, 'price', None))
+        return positions, prices
     except TradingError:
         raise
     except Exception as exc:
         raise TradingError('combo_catalog_unavailable', '无法验证组合市场目录') from exc
+
+
+def fetch_positions(markets, outcomes):
+    positions, _ = fetch_positions_and_prices(markets, outcomes)
+    return positions

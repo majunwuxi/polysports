@@ -281,6 +281,9 @@ def combo_data(db, row, fill=_MISSING, prefetch=None):
                 'first_poll_at': watch.first_due_at.isoformat() if watch else None,
                 'market_question': market.question,
                 'outcome_label': outcome.label,
+                'reference_price': format(leg.reference_price, 'f').rstrip('0').rstrip('.')
+                if leg.reference_price is not None
+                else None,
                 'watch_state': watch.state if watch else None,
                 'binding_state': binding.state if binding else None,
                 'home_score': game.home_score,
@@ -749,6 +752,9 @@ def combo_resolution(request: Request, ident: uuid.UUID):
                     'starts_at': game.starts_at.isoformat(),
                     'market_question': context['question'],
                     'outcome_label': context['outcome_label'],
+                    'reference_price': format(leg.reference_price, 'f').rstrip('0').rstrip('.')
+                    if leg.reference_price is not None
+                    else None,
                     'home_score': context['home_score'],
                     'away_score': context['away_score'],
                     'game_finished': game.status == 'finished',

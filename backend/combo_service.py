@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .close_policy import assert_close_allowed
-from .combo_catalog import fetch_positions
+from .combo_catalog import fetch_positions, fetch_positions_and_prices
 from .combo_gateway import ComboGateway
 from .combo_quote import combo_position_id, verify_quote
 from .combo_transport import accept_once
@@ -188,7 +188,11 @@ def request_quote(engine, settings, body, key, gateway_cls=ComboGateway, catalog
         if existing:
             return existing.id, False
         legs = resolve_legs(db, data['legs'], closing)
-        positions = catalog([x[1] for x in legs], [x[2] for x in legs])
+        if catalog is fetch_positions:
+            positions, reference_prices = fetch_positions_and_prices([x[1] for x in legs], [x[2] for x in legs])
+        else:
+            positions = catalog([x[1] for x in legs], [x[2] for x in legs])
+            reference_prices = {}
         origin = verify_combo_close_origin(
             db, data.get('parent_combo_id'), body.wallet_id, data['legs'], amount, positions
         )
@@ -240,6 +244,7 @@ def request_quote(engine, settings, body, key, gateway_cls=ComboGateway, catalog
                                 market_link_id=link.id,
                                 outcome_id=outcome.id,
                                 position_id=positions[outcome.id],
+                                reference_price=reference_prices.get(outcome.id),
                             )
                         )
                     tx.add(ComboEvent(id=uuid.uuid4(), rfq_id=row.id, state='requesting'))

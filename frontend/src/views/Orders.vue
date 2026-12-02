@@ -267,7 +267,7 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
         <p class="order-times">成交确认时间 {{orderTime(combo.fill_confirmed_at)}}</p>
         <p v-if="buyNote(combo)" class="buy-note">{{buyNote(combo)}}</p>
         <RouterLink v-if="combo.state==='unknown'" :to="{path:'/combos',hash:'#combo-'+combo.id}">打开组合记录核对</RouterLink>
-        <div v-for="leg in combo.legs" :key="leg.outcome_id" class="leg-chip" :title="leg.result_basis ?? ''">{{leg.home}} 对 {{leg.away}} · {{shortQuestion(leg.market_question)}} · {{leg.outcome_label}}<span v-if="leg.home_score != null && leg.away_score != null"> · {{leg.home_score}} : {{leg.away_score}}</span><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span><span v-else> · 无法判断</span>
+        <div v-for="leg in combo.legs" :key="leg.outcome_id" class="leg-chip" :title="leg.result_basis ?? ''">{{leg.home}} 对 {{leg.away}} · {{shortQuestion(leg.market_question)}} · {{leg.outcome_label}}<span v-if="leg.reference_price"> · 参考价 {{leg.reference_price}}</span><span v-if="leg.home_score != null && leg.away_score != null"> · {{leg.home_score}} : {{leg.away_score}}</span><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span><span v-else> · 无法判断</span>
           <div class="order-times">
             <span>比赛开始 {{orderTime(leg.starts_at)}}</span>
             <span>赛果首轮轮询（计划） {{orderTime(leg.first_poll_at, '未排期')}}</span>

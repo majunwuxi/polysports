@@ -733,6 +733,7 @@ class ComboLeg(Base):
         UUID(as_uuid=True), ForeignKey('market_outcomes.id', ondelete='RESTRICT'), nullable=False
     )
     position_id: Mapped[str] = mapped_column(String(78), nullable=False)
+    reference_price: Mapped[Decimal | None] = mapped_column(Numeric)
 
 
 class ComboFill(Base):

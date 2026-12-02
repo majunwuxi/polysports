@@ -12,6 +12,7 @@ defineProps<{ combo: any }>()
       <div class="mini-card-head"><strong>{{ leg.home }} 对 {{ leg.away }}</strong><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{ resultBadge(leg.result_won)?.text }}</span><span v-else class="mini-tag mini-tag-neutral">无法判断</span></div>
       <p class="mini-card-meta">{{ leg.market_question }} · {{ leg.outcome_label }}</p>
       <div class="detail-rows">
+        <div v-if="leg.reference_price" class="detail-row"><span class="detail-label">下单时参考价：</span>{{ leg.reference_price }} pUSD/份</div>
         <div class="detail-row"><span class="detail-label">比赛时间：</span>{{ formatDateTimeSeconds(leg.starts_at) }} UTC+8</div>
         <div class="detail-row"><span class="detail-label">比分追踪：</span>{{ watchStateName(leg.watch_state) }} · 外部赛果：{{ orderBindingName(leg.binding_state) }}<span v-if="leg.home_score != null && leg.away_score != null"> · 当前比分：{{ leg.home_score }} : {{ leg.away_score }}</span><span v-else> · 比分待查询</span></div>
         <div v-if="leg.next_poll_at" class="detail-row"><span class="detail-label">下次查询：</span>{{ formatDateTimeSeconds(leg.next_poll_at) }} UTC+8</div>
