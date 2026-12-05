@@ -938,18 +938,22 @@ def wallet_combo_activity(request: Request, game_id: uuid.UUID | None = None, of
                 )
             )) ORDER BY traded_at DESC, wallet, tx, token, side LIMIT 51 OFFSET :offset
         """), {'wallets': wallets, 'game': game_id, 'offset': offset}).mappings().all()
-        return ok(request, {'items': [{**row, 'traded_at': row['traded_at'].isoformat(),
-                                       'size': str(row['size']), 'amount': str(row['amount'])} for row in rows[:50]],
-                            'more': len(rows) > 50})
+        from .combo_resolution import summarize_combo
+
+        items = []
+        for row in rows[:50]:
+            legs = row['legs']
+            scores = wallet_leg_scores(db, legs)
+            items.append({**row, 'traded_at': row['traded_at'].isoformat(), 'size': str(row['size']),
+                          'amount': str(row['amount']), 'legs': [dict(leg, **score) for leg, score in zip(legs, scores)],
+                          'by_score': summarize_combo(scores, direction=row['side'])['by_score']})
+        return ok(request, {'items': items, 'more': len(rows) > 50})
 
 
 @router.get('/wallet-combo-activity/resolution')
 def wallet_combo_resolution(request: Request, wallet: str, tx: str, token: str, side: str):
     import httpx
-    from .close_policy import game_result_state
     from .combo_api import resolve_combo_items
-    from .models import Team
-    from .order_resolution import judge_score_detail
     from .wallet_combo_activity import position_legs
 
     wallet = wallet.lower()
@@ -967,21 +971,34 @@ def wallet_combo_resolution(request: Request, wallet: str, tx: str, token: str, 
                     legs = position_legs(client, wallet, None, token, {}) or legs
             except httpx.HTTPError:
                 pass
-        items = []
-        for leg in legs:
-            game = db.scalar(select(Game).where(Game.provider == 'polymarket', Game.external_id == leg.get('game')))
-            if not game:
-                game = db.scalar(select(Game).join(MarketLink, MarketLink.game_id == Game.id)
-                                 .join(PolyMarket, PolyMarket.id == MarketLink.market_id)
-                                 .where(MarketLink.state == 'confirmed', PolyMarket.condition_id == leg['condition']))
-            won, basis = None, '外部赛果尚未核实'
-            if game_result_state(db, game)[1]:
-                won, basis = judge_score_detail(sport=game.sport, question=leg.get('title'),
-                    outcome_label=leg.get('outcome'), home=db.get(Team, game.home_team_id).source_name,
-                    away=db.get(Team, game.away_team_id).source_name, home_score=game.home_score,
-                    away_score=game.away_score, provider_status=game.provider_status)
-            items.append({'market_question': leg.get('title'), 'outcome_label': leg.get('outcome'),
-                          'condition_id': leg['condition'], 'outcome_index': leg.get('index'),
-                          'result_judgment': {'outcome_won': won, 'basis': basis}})
+        items = wallet_leg_scores(db, legs)
     summary = resolve_combo_items(items, side)
     return ok(request, {**summary, 'legs': items})
+
+
+def wallet_leg_scores(db, legs):
+    from .close_policy import game_result_state
+    from .models import Team
+    from .order_resolution import judge_score_detail
+    from .scheduler import first_delay
+
+    items = []
+    for leg in legs:
+        game = db.scalar(select(Game).where(Game.provider == 'polymarket', Game.external_id == leg.get('game')))
+        if not game:
+            game = db.scalar(select(Game).join(MarketLink, MarketLink.game_id == Game.id)
+                             .join(PolyMarket, PolyMarket.id == MarketLink.market_id)
+                             .where(MarketLink.state == 'confirmed', PolyMarket.condition_id == leg['condition']))
+        won, basis = None, '外部赛果尚未核实'
+        finished, verified = game_result_state(db, game)
+        if verified or (game and game.provider != 'polymarket' and finished):
+            won, basis = judge_score_detail(sport=game.sport, question=leg.get('title'),
+                outcome_label=leg.get('outcome'), home=db.get(Team, game.home_team_id).source_name,
+                away=db.get(Team, game.away_team_id).source_name, home_score=game.home_score,
+                away_score=game.away_score, provider_status=game.provider_status)
+        items.append({'game_id': str(game.id) if game else None,
+                      'first_poll_at': (game.starts_at + first_delay(game.sport)).isoformat() if game else None,
+                      'result_won': won, 'market_question': leg.get('title'), 'outcome_label': leg.get('outcome'),
+                      'condition_id': leg['condition'], 'outcome_index': leg.get('index'),
+                      'result_judgment': {'outcome_won': won, 'basis': basis}})
+    return items

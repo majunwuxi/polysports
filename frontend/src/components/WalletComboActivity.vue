@@ -5,7 +5,7 @@ import {formatDateTimeSeconds} from '../utils/format'
 
 const props = defineProps<{gameId?:string, refreshKey?:number}>()
 type Fill = {wallet:string, tx:string, token:string, side:string, title:string, size:string, amount:string,
-  traded_at:string, legs:{condition:string, title:string, outcome:string}[]}
+  traded_at:string, by_score:boolean|null, legs:{condition:string, title:string, outcome:string, result_won:boolean|null, first_poll_at:string|null}[]}
 const items = ref<Fill[]>([])
 const more = ref(false), error = ref(false), busy = ref(false)
 const resolutions = ref<Record<string,any>>({})
@@ -49,7 +49,12 @@ watch(() => [props.gameId,props.refreshKey], () => { items.value=[]; more.value=
       <div class="buy-metric"><span class="buy-metric-label">成交金额</span><strong class="buy-metric-value">{{fill.amount}} pUSD</strong></div>
     </div>
     <p class="order-times">成交时间 {{formatDateTimeSeconds(fill.traded_at)}} UTC+8</p>
-    <div v-for="leg in fill.legs" :key="leg.condition" class="leg-chip">{{leg.title}} · {{leg.outcome}}</div>
+    <div v-for="leg in fill.legs" :key="leg.condition" class="leg-chip">{{leg.title}} · {{leg.outcome}}
+      <template v-if="fill.side==='BUY'"> · {{verdict(leg.result_won)}}
+        <div v-if="leg.first_poll_at" class="order-times">首轮比分查询 {{formatDateTimeSeconds(leg.first_poll_at)}} UTC+8</div>
+      </template>
+    </div>
+    <p v-if="fill.side==='BUY'" class="summary-line">按比分核对：{{verdict(fill.by_score)}}</p>
     <p v-if="!fill.legs.length">{{fill.title}} · 分腿信息待同步</p>
     <button v-if="fill.side==='BUY'" class="text-button" :disabled="checking[fillKey(fill)]" @click="check(fill)">{{checking[fillKey(fill)]?'核对中…':'核对组合胜负'}}</button>
     <div v-if="resolutions[fillKey(fill)]" role="status">

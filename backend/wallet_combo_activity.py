@@ -6,7 +6,8 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from .scheduler import db_now
+from .result_binding import request_binding_for_accepted_order
+from .scheduler import db_now, watch_game
 
 log = logging.getLogger(__name__)
 
@@ -88,3 +89,34 @@ def sync_wallet_combos(engine, settings):
                     sync_wallet(db, client, wallet.wallet_address.lower())
             except Exception:
                 log.exception('wallet_combo_activity_sync_failed')
+
+
+def schedule_imported_combo_games(engine, settings):
+    """Include earlier fills and markets linked since their import."""
+    wallets = [wallet.wallet_address.lower() for wallet in settings.wallets]
+    with Session(engine) as db, db.begin():
+        games = db.execute(text("""
+            WITH legs AS (
+                SELECT DISTINCT leg->>'game' AS source_id, leg->>'condition' AS condition_id
+                FROM wallet_combo_activity a CROSS JOIN LATERAL jsonb_array_elements(a.legs) leg
+                WHERE a.wallet=ANY(:wallets) AND a.side='BUY'
+            ), matches AS (
+                SELECT g.id, g.provider FROM legs JOIN games g
+                    ON g.provider='polymarket' AND g.external_id=legs.source_id
+                UNION
+                SELECT g.id, g.provider FROM legs JOIN poly_markets m ON m.condition_id=legs.condition_id
+                    JOIN market_links l ON l.market_id=m.id AND l.state='confirmed'
+                    JOIN games g ON g.id=l.game_id
+                    WHERE NOT EXISTS (SELECT 1 FROM games direct
+                        WHERE direct.provider='polymarket' AND direct.external_id=legs.source_id)
+            )
+            SELECT matches.* FROM matches LEFT JOIN watched_games w ON w.game_id=matches.id
+            LEFT JOIN result_binding_requests b ON b.game_id=matches.id
+            WHERE w.id IS NULL OR (matches.provider='polymarket' AND b.id IS NULL)
+            ORDER BY matches.id
+        """), {'wallets': wallets}).all()
+        for game_id, provider in games:
+            if provider == 'polymarket':
+                request_binding_for_accepted_order(db, game_id)
+            else:
+                watch_game(db, game_id)
