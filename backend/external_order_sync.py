@@ -2,6 +2,7 @@
 import logging
 import re
 import uuid
+from collections import Counter
 from datetime import timedelta
 
 from polymarket import RequestRejectedError
@@ -30,33 +31,37 @@ class OrderSyncGateway(Gateway):
     pool_subclass_client = True
 
 
-def discover_open(gateway, start, end):
+def discover_open(gateway, start, end, counts):
     orders = {}
     list_orders = (gateway.client.list_wallet_open_orders if gateway.wallet.wallet_type == 'DEPOSIT_WALLET'
                    else gateway.client.list_open_orders)
     for page in list_orders():
         for order in page.items:
+            counts['open_received'] += 1
             if start <= order.created_at <= end:
                 orders[str(order.id)] = order
     return orders
 
 
-def discover_history(gateway, address, start, end, tracked, orders):
+def discover_history(gateway, address, start, end, tracked, orders, counts):
     ids = set(tracked)
     for page in gateway.client.list_account_trades(after=str(int(start.timestamp()))):
         for trade in page.items:
+            counts['trades_received'] += 1
             if not start <= trade.matched_at <= end:
                 continue
-            if trade.trader_side == 'TAKER' and trade.maker_address.lower() == address:
+            if trade.trader_side == 'TAKER':
                 ids.add(str(trade.taker_order_id))
             if trade.trader_side == 'MAKER':
                 ids.update(str(row.order_id) for row in trade.maker_orders if row.maker_address.lower() == address)
+    counts['history_ids'] = len(ids)
     for ident in ids - orders.keys():
         try:
             orders[ident] = gateway.get_order(ident)
         except RequestRejectedError as exc:
             if exc.status != 404:
                 raise
+            counts['detail_missing'] += 1
 
 
 def persist(db, ident, address, order, now):
@@ -74,7 +79,7 @@ def persist(db, ident, address, order, now):
         or not all(value.is_finite() for value in (price, size, matched))
         or not (0 < price < 1 and 0 < size < 10**20 and 0 <= matched <= size)
     ):
-        return
+        return 'invalid_or_other_wallet'
     status = str(order.status).lower()
     if status in ('canceled', 'cancelled'):
         state = 'cancelled'
@@ -87,7 +92,7 @@ def persist(db, ident, address, order, now):
 
     existing = db.scalar(select(TradeIntent).where(TradeIntent.external_order_id == order_id).with_for_update())
     if existing and (existing.wallet_id != ident or not existing.external_asset_id):
-        return
+        return 'already_local_or_other_wallet'
 
     association = db.execute(
         select(MarketLink, MarketOutcome)
@@ -101,16 +106,16 @@ def persist(db, ident, address, order, now):
             existing.external_asset_id != asset or existing.external_condition_id != condition
             or existing.limit_price != price or existing.requested_size != size or existing.side != side
         ):
-            return
+            return 'identity_mismatch'
         if association and existing.game_id is None:
             existing.game_id, existing.market_link_id, existing.outcome_id = link.game_id, link.id, outcome.id
             request_binding_for_accepted_order(db, link.game_id)
         if matched < existing.matched_size or existing.state in ('cancelled', 'filled') and state != existing.state:
-            return
+            return 'stale'
         existing.state, existing.matched_size, existing.updated_at = state, matched, now
         if state == 'cancelled':
             existing.cancel_state = 'confirmed'
-        return
+        return 'updated'
 
     result = db.execute(insert(TradeIntent).values(
         id=uuid.uuid4(), wallet_id=ident, wallet_address=address, client_request_id=uuid.uuid4(),
@@ -123,6 +128,7 @@ def persist(db, ident, address, order, now):
     ).on_conflict_do_nothing(index_elements=['external_order_id']))
     if result.rowcount and link:
         request_binding_for_accepted_order(db, link.game_id)
+    return 'inserted' if result.rowcount else 'duplicate'
 
 
 def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
@@ -146,12 +152,13 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
                 TradeIntent.wallet_id == ident, TradeIntent.external_asset_id.is_not(None),
                 TradeIntent.created_at >= start, TradeIntent.state.in_(('pending', 'partially_filled', 'unknown')),
             )).all()
+            counts = Counter()
             error = None
             try:
                 with gateway_cls(settings, wallet) as gateway:
-                    orders = discover_open(gateway, start, now)
+                    orders = discover_open(gateway, start, now, counts)
                     try:
-                        discover_history(gateway, address, start, now, tracked, orders)
+                        discover_history(gateway, address, start, now, tracked, orders, counts)
                     except RequestRejectedError as exc:
                         if not 500 <= exc.status < 600:
                             raise
@@ -160,7 +167,9 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
                 with db.begin_nested():
                     for order in orders.values():
                         if start <= order.created_at <= now:
-                            persist(db, ident, address, order, now)
+                            counts[persist(db, ident, address, order, now)] += 1
+                        else:
+                            counts['outside_window'] += 1
             except Exception:
                 log.exception('external_order_sync_failed wallet_id=%s', ident)
                 error = 'sync_failed'
@@ -171,3 +180,5 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
                     succeeded_at=coalesce(excluded.succeeded_at, external_order_sync.succeeded_at),
                     error=excluded.error
             """), {'wallet': ident, 'now': now, 'success': None if error else now, 'error': error})
+        log.info('external_order_sync_summary wallet_id=%s window_start=%s result=%s counts=%s',
+                 ident, start.isoformat(), error or 'ok', dict(counts))
