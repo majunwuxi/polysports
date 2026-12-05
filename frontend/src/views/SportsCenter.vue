@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {matchOption} from "../utils/matchOption"
 import WalletSingleMetrics from "../components/WalletSingleMetrics.vue"
 import WalletComboActivity from "../components/WalletComboActivity.vue"
 import { ref, watch, nextTick, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
@@ -475,14 +476,14 @@ onDeactivated(()=>{
         <section class="welcome-card detail match-orders" aria-label="本场订单明细">
           <h3>本场订单</h3>
           <p v-if="singleLoading || comboLoading">正在加载订单…</p>
-          <WalletComboActivity :key="detail.id" :game-id="detail.id" />
+          <WalletComboActivity :key="detail.id" :game-id="detail.id" :match="detail" />
           <p v-if="singleError" role="alert">{{singleError}} <button class="text-button" @click="loadMatchOrders('single',detail.id,detailRequest)">重试</button></p>
           <p v-if="comboError" role="alert">{{comboError}} <button class="text-button" @click="loadMatchOrders('combo',detail.id,detailRequest)">重试</button></p>
           <p v-if="!singleLoading && !comboLoading && !singleError && !comboError && !matchSingle.length && !matchCombo.length">暂无其他本场订单。</p>
           <article v-for="order in matchSingle" :key="order.id" class="match-order-card" :class="{'external-order-card':order.source==='external'}">
             <strong>单场{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span><span v-if="order.source==='external'" class="external-order-source">钱包导入</span></strong>
             <WalletSingleMetrics v-if="order.source==='external'" :order="order" />
-            <p>{{order.market_question}} · {{order.outcome_label}}</p>
+            <p>{{matchOption(order.market_question,order.outcome_label,detail)}}</p>
             <p v-if="order.source!=='external'">限价 {{order.limit_price}} · 份额 {{order.size}} · 已成交 {{order.matched_size ?? '未知'}}</p>
             <p>创建时间：{{formatDateTime(order.created_at)}} UTC+8</p>
             <p v-if="order.source==='external' && order.first_poll_at">赛果首轮查询 {{formatDateTime(order.first_poll_at)}} UTC+8</p>
@@ -492,8 +493,8 @@ onDeactivated(()=>{
           <button v-if="singleCursor" class="text-button" :disabled="singleLoading" @click="loadMatchOrders('single',detail.id,detailRequest,true)">加载更多单场订单</button>
           <article v-for="combo in matchCombo" :key="combo.id" class="match-order-card">
             <strong>组合{{combo.direction==='BUY'?'买入':'卖出'}} · 已确认</strong>
-            <p v-for="leg in combo.legs.filter((item:any)=>item.game_id===detail?.id)" :key="leg.outcome_id">本场选项：{{leg.market_question || '市场信息未知'}} · {{leg.outcome_label || '选项信息未知'}}<span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span></p>
-            <p v-for="leg in combo.legs.filter((item:any)=>item.game_id!==detail?.id)" :key="leg.outcome_id" class="other-match-leg"><span class="other-match-tag">其他场次</span><template v-if="leg.home && leg.away">{{leg.home}} 对 {{leg.away}} · </template>{{leg.market_question || '市场信息未知'}} · {{leg.outcome_label || '选项信息未知'}}<span v-if="leg.home_score != null && leg.away_score != null"> · {{leg.home_score}} : {{leg.away_score}}</span><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span></p>
+            <p v-for="leg in combo.legs.filter((item:any)=>item.game_id===detail?.id)" :key="leg.outcome_id">本场选项：{{matchOption(leg.market_question,leg.outcome_label,detail)}}<span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span></p>
+            <p v-for="leg in combo.legs.filter((item:any)=>item.game_id!==detail?.id)" :key="leg.outcome_id" class="other-match-leg"><span class="other-match-tag">其他场次</span><template v-if="leg.home && leg.away">{{leg.home}} 对 {{leg.away}} · </template>{{matchOption(leg.market_question,leg.outcome_label,detail)}}<span v-if="leg.home_score != null && leg.away_score != null"> · {{leg.home_score}} : {{leg.away_score}}</span><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span></p>
             <ComboBuyMetrics v-if="combo.direction==='BUY'" :summary="combo.buy_summary" />
             <p v-else>委托卖出份额：{{ String(combo.quantity ?? '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') || '待核实' }}</p>
             <p>创建时间：{{formatDateTime(combo.created_at)}} UTC+8</p>

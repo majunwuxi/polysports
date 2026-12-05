@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import {matchOption} from "../utils/matchOption"
 import {ref, watch} from 'vue'
 import {api} from '../api'
 import {formatDateTimeSeconds} from '../utils/format'
 import {resultBadge} from '../utils/labels'
 
-const props = defineProps<{gameId?:string, refreshKey?:number, record?:Fill}>()
+const props = defineProps<{gameId?:string, refreshKey?:number, record?:Fill, match?:Parameters<typeof matchOption>[2]}>()
 type Pnl = {tone:string, label?:string, detail?:string}
 type Fill = {wallet:string, tx:string, token:string, side:string, title:string, size:string, amount:string,
   traded_at:string, by_score:boolean|null, pnl?:Pnl|null, legs:{condition:string, title:string, outcome:string, result_won:boolean|null, first_poll_at:string|null}[]}
@@ -57,7 +58,7 @@ watch(() => [props.gameId,props.refreshKey], () => { if (props.record) return; i
       <div class="buy-metric"><span class="buy-metric-label">成交金额</span><strong class="buy-metric-value">{{fill.amount}} pUSD</strong></div>
     </div>
     <p class="order-times">成交时间 {{formatDateTimeSeconds(fill.traded_at)}} UTC+8</p>
-    <div v-for="leg in fill.legs" :key="leg.condition" class="leg-chip">{{leg.title}} · {{leg.outcome}}
+    <div v-for="leg in fill.legs" :key="leg.condition" class="leg-chip">{{match ? matchOption(leg.title,leg.outcome,match) : leg.title+' · '+leg.outcome}}
       <template v-if="fill.side==='BUY'"><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span><span v-else> · {{verdict(leg.result_won)}}</span>
         <div v-if="leg.first_poll_at" class="order-times">首轮比分查询 {{formatDateTimeSeconds(leg.first_poll_at)}} UTC+8</div>
       </template>
@@ -67,7 +68,7 @@ watch(() => [props.gameId,props.refreshKey], () => { if (props.record) return; i
     <button v-if="fill.side==='BUY'" class="text-button" :disabled="checking[fillKey(fill)]" @click="check(fill)">{{checking[fillKey(fill)]?'核对中…':'核对组合胜负'}}</button>
     <div v-if="resolutions[fillKey(fill)]" role="status">
       <p>{{resolutions[fillKey(fill)].reason}}</p>
-      <p v-for="(leg,i) in resolutions[fillKey(fill)].legs" :key="i">{{leg.market_question}} · {{leg.outcome_label}}：赛果{{verdict(leg.result_won)}}，市场结算{{verdict(leg.market_won)}}。{{leg.result_judgment.basis}}</p>
+      <p v-for="(leg,i) in resolutions[fillKey(fill)].legs" :key="i">{{match ? matchOption(leg.market_question,leg.outcome_label,match) : leg.market_question+' · '+leg.outcome_label}}：赛果{{verdict(leg.result_won)}}，市场结算{{verdict(leg.market_won)}}。{{leg.result_judgment.basis}}</p>
     </div>
   </article>
   <button v-if="error || more" class="text-button" :disabled="busy" @click="load(more)">{{error?'重新加载钱包组合成交':'加载更多钱包组合成交'}}</button>
