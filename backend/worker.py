@@ -351,6 +351,7 @@ def process_one(engine, settings, owner, client=None, lease_seconds=120) -> bool
 
 def main():
     logging.basicConfig(level=logging.INFO)
+    from .wallet_combo_activity import sync_wallet_combos
     from .external_order_sync import sync_external_orders
 
     settings = get_settings()
@@ -375,6 +376,7 @@ def main():
                 if now - last_schedule >= SCHEDULE_SECONDS:
                     try:
                         ensure_scheduled(engine)
+                        sync_wallet_combos(engine, settings)
                         sync_external_orders(engine, settings)
                     except Exception:
                         log.exception('scheduler_failed')

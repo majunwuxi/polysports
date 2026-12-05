@@ -914,3 +914,22 @@ def fills(request: Request, intent_id: uuid.UUID):
                 'notice': '成交状态由交易所提供，未确认状态不得视为结算完成。',
             },
         )
+
+
+@router.get('/wallet-combo-activity')
+def wallet_combo_activity(request: Request, game_id: uuid.UUID | None = None, offset: int = Query(0, ge=0)):
+    wallets = [wallet.wallet_address.lower() for wallet in request.app.state.settings.wallets]
+    with Session(request.app.state.engine) as db:
+        rows = db.execute(text("""
+            SELECT a.* FROM wallet_combo_activity a
+            WHERE wallet=ANY(:wallets) AND (CAST(:game AS uuid) IS NULL OR EXISTS (
+                SELECT 1 FROM jsonb_array_elements(a.legs) leg JOIN games g ON g.id=CAST(:game AS uuid)
+                WHERE (g.provider='polymarket' AND g.external_id=leg->>'game') OR EXISTS (
+                    SELECT 1 FROM market_links l JOIN poly_markets m ON m.id=l.market_id
+                    WHERE l.game_id=g.id AND l.state='confirmed' AND m.condition_id=leg->>'condition'
+                )
+            )) ORDER BY traded_at DESC, wallet, tx, token, side LIMIT 51 OFFSET :offset
+        """), {'wallets': wallets, 'game': game_id, 'offset': offset}).mappings().all()
+        return ok(request, {'items': [{**row, 'traded_at': row['traded_at'].isoformat(),
+                                       'size': str(row['size']), 'amount': str(row['amount'])} for row in rows[:50]],
+                            'more': len(rows) > 50})

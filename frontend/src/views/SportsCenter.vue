@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WalletComboActivity from "../components/WalletComboActivity.vue"
 import { ref, watch, nextTick, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import OrderEntry from './OrderEntry.vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -473,9 +474,10 @@ onDeactivated(()=>{
         <section class="welcome-card detail match-orders" aria-label="本场订单明细">
           <h3>本场订单</h3>
           <p v-if="singleLoading || comboLoading">正在加载订单…</p>
+          <WalletComboActivity :key="detail.id" :game-id="detail.id" />
           <p v-if="singleError" role="alert">{{singleError}} <button class="text-button" @click="loadMatchOrders('single',detail.id,detailRequest)">重试</button></p>
           <p v-if="comboError" role="alert">{{comboError}} <button class="text-button" @click="loadMatchOrders('combo',detail.id,detailRequest)">重试</button></p>
-          <p v-if="!singleLoading && !comboLoading && !singleError && !comboError && !matchSingle.length && !matchCombo.length">暂无本场订单。</p>
+          <p v-if="!singleLoading && !comboLoading && !singleError && !comboError && !matchSingle.length && !matchCombo.length">暂无其他本场订单。</p>
           <article v-for="order in matchSingle" :key="order.id" class="match-order-card">
             <strong>单场{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<template v-if="order.source==='external'"> · 外部订单</template><span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span></strong>
             <p>{{order.market_question}} · {{order.outcome_label}}</p>

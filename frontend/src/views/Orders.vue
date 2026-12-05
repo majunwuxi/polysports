@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WalletComboActivity from "../components/WalletComboActivity.vue"
 import ComboBuyMetrics from '../components/ComboBuyMetrics.vue'
 import {onActivated,onMounted,ref} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
@@ -13,6 +14,7 @@ import ComboResolution from '../components/ComboResolution.vue'
 import {cancelStateName,comboResult,comboStateName,orderStateName,resultBadge} from '../utils/labels'
 const route=useRoute()
 const router=useRouter(),menuOpen=ref(false),orders=ref<any[]>([]),nextCursor=ref<string|null>(null),loaded=ref(false),message=ref(''),pendingCancel=ref<string|null>(null),recoveryId=ref<string|null>(null),candidates=ref<any[]>([]),fillOrder=ref<string|null>(null),fills=ref<any[]>([]),fillsTruncated=ref(false),attachId=ref(''),ack=ref(false)
+const activityRefresh = ref(0)
 const combos=ref<any[]>([]),comboCursor=ref<string|null>(null),comboLoaded=ref(false),comboError=ref(''),comboBusy=ref(false)
 const fullId=ref<string|null>(null)
 const redeemMap=ref<Record<string,any>>({}),redeemEnabled=ref(false),redeemBusy=ref<string|null>(null),redeemErrors=ref<Record<string,string>>({})
@@ -45,6 +47,7 @@ const externalSync = ref<{wallet_id:string, succeeded_at:string|null, error:stri
 
 async function loadCombos(append = false): Promise<string[] | undefined> {
   if (comboBusy.value) return
+  if (!append) activityRefresh.value++
   comboBusy.value = true
   comboError.value = ''
   try {
@@ -260,10 +263,11 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
 
     <section class="welcome-card" aria-label="组合交易记录">
       <h2>组合交易</h2>
+      <WalletComboActivity :refresh-key="activityRefresh" />
       <p class="scope-note">{{ route.query.state==='unknown' ? '显示提交结果待核实的组合。各腿赛果不代表订单已成交。' : '仅显示已确认组合；全部腿命中才算组合获胜；粉色卡片可整仓赎回。' }}</p>
       <button class="text-button" :disabled="comboBusy" @click="refreshCombos()">刷新组合记录</button>
       <p v-if="comboError" role="alert">{{comboError}}</p>
-      <p v-else-if="comboLoaded && !combos.length">暂无已确认组合交易。</p>
+      <p v-else-if="comboLoaded && !combos.length">暂无本站已确认的组合交易。</p>
       <article v-for="combo in combos" :key="combo.id" :id="'trade-'+combo.id" :class="['market-card','order-card',{'is-redeemable':canRedeem('combo',combo.id)}]">
         <h3 class="card-title"><span>组合{{combo.direction==='BUY'?'买入':'卖出'}} · {{comboStateName(combo.state)}}</span><span class="pnl-badge" :class="pnlBadge(combo).cls" :title="pnlBadge(combo).hint">{{pnlBadge(combo).text}}</span></h3>
         <ComboBuyMetrics v-if="combo.direction==='BUY'" :summary="combo.buy_summary" />
