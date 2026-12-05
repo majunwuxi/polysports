@@ -352,3 +352,18 @@ describe('组合买入摘要与详情分层（模拟接口）',()=>{
     view.unmount()
   })
 })
+it('按成交时间跨来源及接口分页排序',async()=>{
+  const times=['2026-12-05T08:00:00Z','2026-12-05T09:00:00Z','2026-12-05T10:00:00Z']
+  vi.stubGlobal('fetch',vi.fn((url:string)=>{
+    let data:any={items:[]}
+    if(url.includes('/combo-rfqs')) data=url.includes('cursor=') ?
+      {items:[{...combo,id:'late',fill_confirmed_at:times[2]}]} :
+      {items:[{...combo,id:'early',fill_confirmed_at:times[0]}],next_cursor:'second'}
+    if(url.includes('/wallet-combo-activity')) data={items:[{wallet:'w',tx:'x',token:'t',side:'BUY',traded_at:times[1],legs:[]}]}
+    return Promise.resolve(json({data}))
+  }))
+  const view=mount(Orders,{global:{plugins:[router]}})
+  await flushPromises()
+  expect(view.findAll('[aria-label="组合交易记录"] article').map(card=>card.attributes('id') || 'wallet')).toEqual(['trade-late','wallet','trade-early'])
+  view.unmount()
+})

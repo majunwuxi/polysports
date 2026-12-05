@@ -4,7 +4,7 @@ import {api} from '../api'
 import {formatDateTimeSeconds} from '../utils/format'
 import {resultBadge} from '../utils/labels'
 
-const props = defineProps<{gameId?:string, refreshKey?:number}>()
+const props = defineProps<{gameId?:string, refreshKey?:number, record?:Fill}>()
 type Pnl = {tone:string, label?:string, detail?:string}
 type Fill = {wallet:string, tx:string, token:string, side:string, title:string, size:string, amount:string,
   traded_at:string, by_score:boolean|null, pnl?:Pnl|null, legs:{condition:string, title:string, outcome:string, result_won:boolean|null, first_poll_at:string|null}[]}
@@ -47,10 +47,10 @@ async function load(append=false) {
     if (current === version) busy.value = false
   }
 }
-watch(() => [props.gameId,props.refreshKey], () => { items.value=[]; more.value=false; void load() }, {immediate:true})
+watch(() => [props.gameId,props.refreshKey], () => { if (props.record) return; items.value=[]; more.value=false; void load() }, {immediate:true})
 </script>
 <template>
-  <article v-for="fill in items" :key="[fill.wallet,fill.tx,fill.token,fill.side].join('/')" class="market-card order-card match-order-card external-order-card">
+  <article v-for="fill in (record ? [record] : items)" :key="[fill.wallet,fill.tx,fill.token,fill.side].join('/')" class="market-card order-card match-order-card external-order-card">
     <h3 class="card-title"><span>组合{{fill.side==='BUY'?'买入':'卖出'}} · 已成交</span><span class="external-order-source">钱包导入</span><span class="pnl-badge" :class="pnlBadge(fill).cls" :title="pnlBadge(fill).hint">{{pnlBadge(fill).text}}</span></h3>
     <div class="buy-metrics wallet-fill-metrics">
       <div class="buy-metric"><span class="buy-metric-label">成交份额</span><strong class="buy-metric-value">{{fill.size}} 份</strong></div>

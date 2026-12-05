@@ -2,7 +2,7 @@
 import WalletSingleMetrics from "../components/WalletSingleMetrics.vue"
 import WalletComboActivity from "../components/WalletComboActivity.vue"
 import ComboBuyMetrics from '../components/ComboBuyMetrics.vue'
-import {onActivated,onMounted,ref} from 'vue'
+import {computed,onActivated,onMounted,ref} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {formatDateTimeSeconds} from '../utils/format'
 import {session,logout,clearSession,ApiError} from '../auth'
@@ -14,9 +14,44 @@ import ComboLegDetails from '../components/ComboLegDetails.vue'
 import ComboResolution from '../components/ComboResolution.vue'
 import {cancelStateName,comboResult,comboStateName,orderStateName,resultBadge} from '../utils/labels'
 const route=useRoute()
-const router=useRouter(),menuOpen=ref(false),orders=ref<any[]>([]),nextCursor=ref<string|null>(null),loaded=ref(false),message=ref(''),pendingCancel=ref<string|null>(null),recoveryId=ref<string|null>(null),candidates=ref<any[]>([]),fillOrder=ref<string|null>(null),fills=ref<any[]>([]),fillsTruncated=ref(false),attachId=ref(''),ack=ref(false)
-const activityRefresh = ref(0)
-const combos=ref<any[]>([]),comboCursor=ref<string|null>(null),comboLoaded=ref(false),comboError=ref(''),comboBusy=ref(false)
+const router=useRouter(),menuOpen=ref(false),orders=ref<any[]>([]),loaded=ref(false),message=ref(''),pendingCancel=ref<string|null>(null),recoveryId=ref<string|null>(null),candidates=ref<any[]>([]),fillOrder=ref<string|null>(null),fills=ref<any[]>([]),fillsTruncated=ref(false),attachId=ref(''),ack=ref(false)
+const walletRows = ref<any[]>([])
+const singleLimit = ref(20), comboLimit = ref(20)
+function timestamp(value?: string) {
+  const n = Date.parse(value || '')
+  return Number.isFinite(n) ? n : -Infinity
+}
+const sortedSingles = computed(() => [...orders.value].sort((a,b) =>
+  timestamp(b.last_matched_at) - timestamp(a.last_matched_at)))
+const sortedCombos = computed(() => [...combos.value, ...walletRows.value].sort((a,b) =>
+  timestamp(b.traded_at ?? b.fill_confirmed_at) - timestamp(a.traded_at ?? a.fill_confirmed_at)))
+
+async function allPages(path:string, query:URLSearchParams) {
+  const items:any[] = []
+  const seen = new Set<string>()
+  let page
+  do {
+    page = await api(path + '?' + query)
+    items.push(...page.items)
+    if (page.next_cursor) {
+      if (seen.has(page.next_cursor)) throw new Error('重复分页游标')
+      seen.add(page.next_cursor)
+      query.set('cursor', page.next_cursor)
+    }
+  } while (page.next_cursor)
+  return {...page,items}
+}
+
+async function allWalletRows() {
+  const rows:any[] = []
+  while (true) {
+    const page = await api('/wallet-combo-activity?offset=' + rows.length)
+    rows.push(...page.items)
+    if (!page.more) return rows
+    if (!page.items.length) throw new Error('钱包分页未前进')
+  }
+}
+const combos=ref<any[]>([]),comboLoaded=ref(false),comboError=ref(''),comboBusy=ref(false)
 const fullId=ref<string|null>(null)
 const redeemMap=ref<Record<string,any>>({}),redeemEnabled=ref(false),redeemBusy=ref<string|null>(null),redeemErrors=ref<Record<string,string>>({})
 
@@ -48,16 +83,16 @@ const externalSync = ref<{wallet_id:string, succeeded_at:string|null, error:stri
 
 async function loadCombos(append = false): Promise<string[] | undefined> {
   if (comboBusy.value) return
-  if (!append) activityRefresh.value++
+  if (append) { comboLimit.value += 20; return [] }
   comboBusy.value = true
   comboError.value = ''
   try {
     const query = new URLSearchParams({limit: '20', state: 'confirmed', hide_settled: 'true'})
     if(route.query.state==='unknown')query.set('state','unknown')
-    if (append && comboCursor.value) query.set('cursor', comboCursor.value)
-    const data = await api('/combo-rfqs?' + query)
-    combos.value = append ? [...combos.value, ...data.items] : data.items
-    comboCursor.value = data.next_cursor || null
+    const [data, wallet] = await Promise.all([allPages('/combo-rfqs', query),
+      route.query.state === 'unknown' ? Promise.resolve([]) : allWalletRows()])
+    combos.value = data.items
+    walletRows.value = wallet
     comboLoaded.value = true
     return data.items.map((row: {id: string}) => row.id)
   } catch {
@@ -68,16 +103,15 @@ async function loadCombos(append = false): Promise<string[] | undefined> {
 }
 
 async function load(append = false): Promise<string[] | undefined> {
+  if (append) { singleLimit.value += 20; return [] }
   if (ordersBusy.value) return
   ordersBusy.value = true
   try {
     const query = new URLSearchParams({limit: '20', hide_settled: 'true'})
     if(route.query.state==='unknown')query.set('state','unknown')
-    if (append && nextCursor.value) query.set('cursor', nextCursor.value)
-    const data = await api('/trade-intents?' + query)
+    const data = await allPages('/trade-intents', query)
     externalSync.value = data.external_sync ?? []
-    orders.value = append ? [...orders.value, ...data.items] : data.items
-    nextCursor.value = data.next_cursor
+    orders.value = data.items
     loaded.value = true
     return data.items.map((row: {id: string}) => row.id)
   } catch {
@@ -210,7 +244,7 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
       <h2>单场订单</h2>
       <p class="scope-note">金额以赛果判断与 Polymarket 终态结算一致为准；粉色卡片可整仓赎回。</p>
       <p v-if="loaded && !orders.length">暂无已记录订单。</p>
-      <article v-for="order in orders" :key="order.id" :id="'trade-'+order.id" :class="['market-card','order-card',{'external-order-card':order.source==='external','is-redeemable':canRedeem('single',order.id)}]">
+      <article v-for="order in sortedSingles.slice(0,singleLimit)" :key="order.id" :id="'trade-'+order.id" :class="['market-card','order-card',{'external-order-card':order.source==='external','is-redeemable':canRedeem('single',order.id)}]">
         <h2 class="card-title"><span>{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span></span><span v-if="order.source==='external'" class="external-order-source">钱包导入</span><span class="pnl-badge" :class="pnlBadge(order).cls" :title="pnlBadge(order).hint">{{pnlBadge(order).text}}</span></h2>
         <WalletSingleMetrics v-if="order.source==='external'" :order="order" />
         <p>{{order.game_id ? order.home + ' 对 ' + order.away : '未关联赛事'}} · {{shortQuestion(order.market_question)}} · {{order.outcome_label}}</p>
@@ -260,17 +294,18 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
 
         <SingleResolution v-if="resolutionOrder===order.id" :resolution="resolution" />
       </article>
-      <button v-if="nextCursor" class="text-button" :disabled="ordersBusy" @click="loadMoreOrders()">加载更多</button>
+      <button v-if="singleLimit < sortedSingles.length" class="text-button" :disabled="ordersBusy" @click="loadMoreOrders()">加载更多</button>
     </section>
 
     <section class="welcome-card" aria-label="组合交易记录">
       <h2>组合交易</h2>
       <p class="scope-note">{{ route.query.state==='unknown' ? '显示提交结果待核实的组合。各腿赛果不代表订单已成交。' : '仅显示已确认组合；全部腿命中才算组合获胜；粉色卡片可整仓赎回。' }}</p>
       <button class="text-button" :disabled="comboBusy" @click="refreshCombos()">刷新组合记录</button>
-      <WalletComboActivity :refresh-key="activityRefresh" />
       <p v-if="comboError" role="alert">{{comboError}}</p>
-      <p v-else-if="comboLoaded && !combos.length">暂无本站已确认的组合交易。</p>
-      <article v-for="combo in combos" :key="combo.id" :id="'trade-'+combo.id" :class="['market-card','order-card',{'is-redeemable':canRedeem('combo',combo.id)}]">
+      <p v-else-if="comboLoaded && !sortedCombos.length">暂无本站已确认的组合交易。</p>
+      <template v-for="combo in sortedCombos.slice(0,comboLimit)" :key="combo.id ?? [combo.wallet,combo.tx,combo.token,combo.side].join('/')">
+      <WalletComboActivity v-if="combo.tx" :record="combo" />
+      <article v-else :id="'trade-'+combo.id" :class="['market-card','order-card',{'is-redeemable':canRedeem('combo',combo.id)}]">
         <h3 class="card-title"><span>组合{{combo.direction==='BUY'?'买入':'卖出'}} · {{comboStateName(combo.state)}}</span><span class="pnl-badge" :class="pnlBadge(combo).cls" :title="pnlBadge(combo).hint">{{pnlBadge(combo).text}}</span></h3>
         <ComboBuyMetrics v-if="combo.direction==='BUY'" :summary="combo.buy_summary" />
         <p class="order-times">成交确认时间 {{orderTime(combo.fill_confirmed_at)}}</p>
@@ -301,7 +336,8 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
 
         <ComboResolution v-if="comboResolutionId===combo.id" :resolution="comboResolution" />
       </article>
-      <button v-if="comboCursor" class="text-button" :disabled="comboBusy" @click="refreshCombos(true)">加载更多组合</button>
+      </template>
+      <button v-if="comboLimit < sortedCombos.length" class="text-button" :disabled="comboBusy" @click="refreshCombos(true)">加载更多组合</button>
     </section>
     </div>
   </main>
