@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {matchOption} from "../utils/matchOption"
+import {matchOption,matchTeamName} from "../utils/matchOption"
 import WalletSingleMetrics from "../components/WalletSingleMetrics.vue"
 import WalletComboActivity from "../components/WalletComboActivity.vue"
 import { ref, watch, nextTick, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
@@ -494,7 +494,7 @@ onDeactivated(()=>{
           <article v-for="combo in matchCombo" :key="combo.id" class="match-order-card">
             <strong>组合{{combo.direction==='BUY'?'买入':'卖出'}} · 已确认</strong>
             <p v-for="leg in combo.legs.filter((item:any)=>item.game_id===detail?.id)" :key="leg.outcome_id">本场选项：{{matchOption(leg.market_question,leg.outcome_label,detail)}}<span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span></p>
-            <p v-for="leg in combo.legs.filter((item:any)=>item.game_id!==detail?.id)" :key="leg.outcome_id" class="other-match-leg"><span class="other-match-tag">其他场次</span><template v-if="leg.home && leg.away">{{leg.home}} 对 {{leg.away}} · </template>{{matchOption(leg.market_question,leg.outcome_label,{sport:leg.sport,home_team:{source_name:leg.home_source_name,name_zh:leg.home},away_team:{source_name:leg.away_source_name,name_zh:leg.away} },!(leg.home && leg.away))}}<span v-if="leg.home_score != null && leg.away_score != null"> · {{leg.home_score}} : {{leg.away_score}}</span><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span></p>
+            <p v-for="leg in combo.legs.filter((item:any)=>item.game_id!==detail?.id)" :key="leg.outcome_id" class="other-match-leg"><span class="other-match-tag">其他场次</span><template v-if="leg.home && leg.away">{{matchTeamName(leg.home_source_name || leg.home,leg.home)}} 对 {{matchTeamName(leg.away_source_name || leg.away,leg.away)}} · </template>{{matchOption(leg.market_question,leg.outcome_label,{sport:leg.sport,home_team:{source_name:leg.home_source_name || leg.home,name_zh:leg.home},away_team:{source_name:leg.away_source_name || leg.away,name_zh:leg.away} },!(leg.home && leg.away))}}<span v-if="leg.home_score != null && leg.away_score != null"> · {{leg.home_score}} : {{leg.away_score}}</span><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span></p>
             <ComboBuyMetrics v-if="combo.direction==='BUY'" :summary="combo.buy_summary" />
             <p v-else>委托卖出份额：{{ String(combo.quantity ?? '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') || '待核实' }}</p>
             <p>创建时间：{{formatDateTime(combo.created_at)}} UTC+8</p>

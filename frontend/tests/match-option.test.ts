@@ -12,3 +12,8 @@ it('显示 NBA 所选球队和总分方向',()=>{
   expect(matchOption('76ers vs. Hawks: O/U 209.5','Over 209.5',game)).toBe('76 人 对 老鹰 · 总分大于 209.5 分')
   expect(matchOption('76ers vs. Hawks: O/U 209.5','Over 210.5',game)).toContain('210.5')
 })
+it('在未维护中文名时为截图中的球队提供一致的中文显示',()=>{
+  const game={sport:'football',home_team:{source_name:'1. FC Union Berlin',name_zh:'1. FC Union Berlin'},away_team:{source_name:'Hamburger SV'}}
+  expect(matchOption('Will 1. FC Union Berlin win?','No',game,false)).toBe('柏林联合不胜')
+  expect(matchOption('1. FC Union Berlin vs. Hamburger SV: O/U 1.5','Over',game)).toBe('柏林联合 对 汉堡 · 总进球大于 1.5 球')
+})

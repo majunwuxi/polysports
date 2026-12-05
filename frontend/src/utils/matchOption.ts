@@ -1,13 +1,29 @@
 type Team = {source_name?: string, name_zh?: string}
 type Match = {sport?: string, home_team?: Team, away_team?: Team}
 
+const chineseTeamFallbacks = new Map([
+  ['afc bournemouth', '伯恩茅斯'],
+  ['hull city afc', '赫尔城'],
+  ['1. fc union berlin', '柏林联合'],
+  ['hamburger sv', '汉堡'],
+  ['cd santa clara', '圣克拉拉'],
+  ['fc porto', '波尔图'],
+])
+
+export function matchTeamName(source?: string, maintained?: string) {
+  return maintained && maintained !== source
+    ? maintained
+    : chineseTeamFallbacks.get(source?.trim().toLowerCase() ?? '') || maintained || source
+}
+
 export function matchOption(question: string, outcome: string, game: Match, includeMatchup = true) {
   let title = question?.trim() || '市场信息未知'
   let selection = outcome?.trim() || '选项信息未知'
   for (const team of [game.home_team, game.away_team]) {
-    if (team?.source_name && team.name_zh) {
-      title = title.split(team.source_name).join(team.name_zh)
-      if (selection === team.source_name) selection = team.name_zh
+    const display = matchTeamName(team?.source_name, team?.name_zh)
+    if (team?.source_name && display) {
+      title = title.split(team.source_name).join(display)
+      if (selection === team.source_name) selection = display
     }
   }
   const direction = /^(over|under)(?:\s+(\d+(?:\.\d+)?))?$/i.exec(selection)
@@ -15,7 +31,7 @@ export function matchOption(question: string, outcome: string, game: Match, incl
   const yesNo = selection.toLowerCase()
   if (direction && total && (!direction[2] || Number(direction[2]) === Number(total[1]))) {
     const comparison = direction[1].toLowerCase() === 'over' ? '大于' : '小于'
-    const teamName = (team?: Team) => team?.name_zh || team?.source_name
+    const teamName = (team?: Team) => matchTeamName(team?.source_name, team?.name_zh)
     const home = teamName(game.home_team), away = teamName(game.away_team)
     const matchup = home && away ? home + ' 对 ' + away :
       title.slice(0, total.index).replace(/[:：\s]+$/, '').replace(/\s+vs\.?\s+/gi, ' 对 ')
