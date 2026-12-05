@@ -277,6 +277,8 @@ def combo_data(db, row, fill=_MISSING, prefetch=None):
                 'position_id': leg.position_id,
                 'home': home.name_zh or home.source_name,
                 'away': away.name_zh or away.source_name,
+                'home_source_name': home.source_name,
+                'away_source_name': away.source_name,
                 'starts_at': game.starts_at.isoformat(),
                 'first_poll_at': watch.first_due_at.isoformat() if watch else None,
                 'market_question': market.question,

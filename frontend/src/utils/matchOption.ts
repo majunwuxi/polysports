@@ -1,7 +1,7 @@
 type Team = {source_name?: string, name_zh?: string}
 type Match = {sport?: string, home_team?: Team, away_team?: Team}
 
-export function matchOption(question: string, outcome: string, game: Match) {
+export function matchOption(question: string, outcome: string, game: Match, includeMatchup = true) {
   let title = question?.trim() || '市场信息未知'
   let selection = outcome?.trim() || '选项信息未知'
   for (const team of [game.home_team, game.away_team]) {
@@ -15,8 +15,13 @@ export function matchOption(question: string, outcome: string, game: Match) {
   const yesNo = selection.toLowerCase()
   if (direction && total && (!direction[2] || Number(direction[2]) === Number(total[1]))) {
     const comparison = direction[1].toLowerCase() === 'over' ? '大于' : '小于'
-    if (game.sport === 'football') return '总进球' + comparison + ' ' + total[1] + ' 球'
-    if (game.sport === 'nba') return '总分' + comparison + ' ' + total[1] + ' 分'
+    const teamName = (team?: Team) => team?.name_zh || team?.source_name
+    const home = teamName(game.home_team), away = teamName(game.away_team)
+    const matchup = home && away ? home + ' 对 ' + away :
+      title.slice(0, total.index).replace(/[:：\s]+$/, '').replace(/\s+vs\.?\s+/gi, ' 对 ')
+    const prefix = includeMatchup && matchup ? matchup + ' · ' : ''
+    if (game.sport === 'football') return prefix + '总进球' + comparison + ' ' + total[1] + ' 球'
+    if (game.sport === 'nba') return prefix + '总分' + comparison + ' ' + total[1] + ' 分'
   }
   const winChoice = /^Will (.+?) win(?: on \d{4}-\d{2}-\d{2})?\?$/i.exec(title)
   const drawChoice = /^Will (.+?) end in a draw(?: on \d{4}-\d{2}-\d{2})?\?$/i.exec(title)
