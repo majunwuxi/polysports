@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WalletSingleMetrics from "../components/WalletSingleMetrics.vue"
 import WalletComboActivity from "../components/WalletComboActivity.vue"
 import ComboBuyMetrics from '../components/ComboBuyMetrics.vue'
 import {onActivated,onMounted,ref} from 'vue'
@@ -210,7 +211,8 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
       <p class="scope-note">金额以赛果判断与 Polymarket 终态结算一致为准；粉色卡片可整仓赎回。</p>
       <p v-if="loaded && !orders.length">暂无已记录订单。</p>
       <article v-for="order in orders" :key="order.id" :id="'trade-'+order.id" :class="['market-card','order-card',{'external-order-card':order.source==='external','is-redeemable':canRedeem('single',order.id)}]">
-        <h2 class="card-title"><span>{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<template v-if="order.source==='external'"> · 外部订单</template><span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span></span><span class="pnl-badge" :class="pnlBadge(order).cls" :title="pnlBadge(order).hint">{{pnlBadge(order).text}}</span></h2>
+        <h2 class="card-title"><span>{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span></span><span v-if="order.source==='external'" class="external-order-source">钱包导入</span><span class="pnl-badge" :class="pnlBadge(order).cls" :title="pnlBadge(order).hint">{{pnlBadge(order).text}}</span></h2>
+        <WalletSingleMetrics v-if="order.source==='external'" :order="order" />
         <p>{{order.game_id ? order.home + ' 对 ' + order.away : '未关联赛事'}} · {{shortQuestion(order.market_question)}} · {{order.outcome_label}}</p>
         <div class="order-times">
           <span>成交时间（最近一笔） {{orderTime(order.last_matched_at)}}</span>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WalletSingleMetrics from "../components/WalletSingleMetrics.vue"
 import WalletComboActivity from "../components/WalletComboActivity.vue"
 import { ref, watch, nextTick, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import OrderEntry from './OrderEntry.vue'
@@ -478,11 +479,14 @@ onDeactivated(()=>{
           <p v-if="singleError" role="alert">{{singleError}} <button class="text-button" @click="loadMatchOrders('single',detail.id,detailRequest)">重试</button></p>
           <p v-if="comboError" role="alert">{{comboError}} <button class="text-button" @click="loadMatchOrders('combo',detail.id,detailRequest)">重试</button></p>
           <p v-if="!singleLoading && !comboLoading && !singleError && !comboError && !matchSingle.length && !matchCombo.length">暂无其他本场订单。</p>
-          <article v-for="order in matchSingle" :key="order.id" class="match-order-card">
-            <strong>单场{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<template v-if="order.source==='external'"> · 外部订单</template><span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span></strong>
+          <article v-for="order in matchSingle" :key="order.id" class="match-order-card" :class="{'external-order-card':order.source==='external'}">
+            <strong>单场{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span><span v-if="order.source==='external'" class="external-order-source">钱包导入</span></strong>
+            <WalletSingleMetrics v-if="order.source==='external'" :order="order" />
             <p>{{order.market_question}} · {{order.outcome_label}}</p>
-            <p>限价 {{order.limit_price}} · 份额 {{order.size}} · 已成交 {{order.matched_size ?? '未知'}}</p>
+            <p v-if="order.source!=='external'">限价 {{order.limit_price}} · 份额 {{order.size}} · 已成交 {{order.matched_size ?? '未知'}}</p>
             <p>创建时间：{{formatDateTime(order.created_at)}} UTC+8</p>
+            <p v-if="order.source==='external' && order.first_poll_at">赛果首轮查询 {{formatDateTime(order.first_poll_at)}} UTC+8</p>
+            <RouterLink v-if="order.source==='external'" class="text-button" :to="{path:'/orders',hash:'#trade-'+order.id}">查看订单并核对赛果</RouterLink>
             <p>订单编号：{{order.external_order_id || '尚未取得'}}</p>
           </article>
           <button v-if="singleCursor" class="text-button" :disabled="singleLoading" @click="loadMatchOrders('single',detail.id,detailRequest,true)">加载更多单场订单</button>

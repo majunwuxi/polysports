@@ -314,6 +314,12 @@ def as_data(intent, db=None, fills=None, related=None):
         'created_at': intent.created_at.isoformat(),
         'updated_at': intent.updated_at.isoformat(),
     }
+    if intent.external_asset_id and fills is not None:
+        confirmed = [fill for fill in fills if str(fill['status']).upper() == 'CONFIRMED']
+        with localcontext() as ctx:
+            ctx.prec = 90
+            if confirmed and sum(fill['size'] for fill in confirmed) == intent.matched_size:
+                value['filled_amount'] = canonical(sum(fill['size'] * fill['price'] for fill in confirmed))
     if intent.game_id is None:
         return {**value, 'market_question': intent.external_condition_id, 'outcome_label': intent.external_asset_id,
                 'close_blocked': True, 'close_block_reason': '订单尚未关联赛事'}
