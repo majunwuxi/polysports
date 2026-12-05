@@ -178,6 +178,7 @@ def ensure_geography(*, fresh=False) -> None:
 
 class Gateway:
     client_cls = NoDeployClient
+    pool_subclass_client = False
 
     def __init__(self, settings, wallet):
         self.settings = settings
@@ -302,7 +303,7 @@ class Gateway:
     def __enter__(self):
         ensure_geography()
         self.geography_verified = True
-        if type(self) is Gateway:
+        if type(self) is Gateway or self.pool_subclass_client:
             self._enter_pooled()
         else:
             self.client = self._new_client(self._credential())

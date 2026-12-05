@@ -27,6 +27,7 @@ class OrderSyncClient(NoDeployClient):
 
 class OrderSyncGateway(Gateway):
     client_cls = OrderSyncClient
+    pool_subclass_client = True
 
 
 def discover_open(gateway, start, end):
