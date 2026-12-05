@@ -551,14 +551,14 @@ class TradeIntent(Base):
     wallet_address: Mapped[str] = mapped_column(String(42), nullable=False)
     client_request_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
-    game_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey('games.id', ondelete='RESTRICT'), nullable=False
+    game_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey('games.id', ondelete='RESTRICT'), nullable=True
     )
-    market_link_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey('market_links.id', ondelete='RESTRICT'), nullable=False
+    market_link_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey('market_links.id', ondelete='RESTRICT'), nullable=True
     )
-    outcome_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey('market_outcomes.id', ondelete='RESTRICT'), nullable=False
+    outcome_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey('market_outcomes.id', ondelete='RESTRICT'), nullable=True
     )
     side: Mapped[str] = mapped_column(String(4), nullable=False)
     parent_trade_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -573,6 +573,8 @@ class TradeIntent(Base):
     )
     state: Mapped[str] = mapped_column(String(24), nullable=False)
     external_order_id: Mapped[str | None] = mapped_column(String(255))
+    external_asset_id: Mapped[str | None] = mapped_column(String(78))
+    external_condition_id: Mapped[str | None] = mapped_column(String(66))
     matched_size: Mapped[__import__('decimal').Decimal | None] = mapped_column(__import__('sqlalchemy').Numeric(38, 18))
     cancel_state: Mapped[str | None] = mapped_column(String(24))
     error_code: Mapped[str | None] = mapped_column(String(80))

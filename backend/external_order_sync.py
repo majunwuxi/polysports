@@ -1,0 +1,150 @@
+"""Discover orders belonging to the same authenticated wallets as local orders."""
+import logging
+import re
+import uuid
+from datetime import timedelta
+
+from polymarket import RequestRejectedError
+from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from .market_api import wallet_id
+from .models import MarketLink, MarketOutcome, PolyMarket, TradeIntent
+from .result_binding import request_binding_for_accepted_order
+from .scheduler import db_now
+from .trading_gateway import Gateway
+
+log = logging.getLogger(__name__)
+
+
+def discover(gateway, address, start, end, tracked):
+    orders = {}
+    ids = set(tracked)
+    list_orders = (gateway.client.list_wallet_open_orders if gateway.wallet.wallet_type == 'DEPOSIT_WALLET'
+                   else gateway.client.list_open_orders)
+    for page in list_orders():
+        for order in page.items:
+            if start <= order.created_at <= end:
+                orders[str(order.id)] = order
+    for page in gateway.client.list_account_trades(after=str(int(start.timestamp()))):
+        for trade in page.items:
+            if not start <= trade.matched_at <= end:
+                continue
+            if trade.trader_side == 'TAKER' and trade.maker_address.lower() == address:
+                ids.add(str(trade.taker_order_id))
+            if trade.trader_side == 'MAKER':
+                ids.update(str(row.order_id) for row in trade.maker_orders if row.maker_address.lower() == address)
+    for ident in ids - orders.keys():
+        try:
+            orders[ident] = gateway.get_order(ident)
+        except RequestRejectedError as exc:
+            if exc.status != 404:
+                raise
+    return [order for order in orders.values() if start <= order.created_at <= end]
+
+
+def persist(db, ident, address, order, now):
+    order_id = str(order.id)
+    asset = str(order.asset_id)
+    condition = str(order.condition_id).lower()
+    side = str(order.side).upper()
+    price, size, matched = order.price, order.original_size, order.size_matched
+    if (
+        order.maker_address.lower() != address
+        or not re.fullmatch(r'0x[0-9a-fA-F]{64}', order_id)
+        or not re.fullmatch(r'[0-9]{1,78}', asset)
+        or not re.fullmatch(r'0x[0-9a-f]{64}', condition)
+        or side not in ('BUY', 'SELL')
+        or not all(value.is_finite() for value in (price, size, matched))
+        or not (0 < price < 1 and 0 < size < 10**20 and 0 <= matched <= size)
+    ):
+        return
+    status = str(order.status).lower()
+    if status in ('canceled', 'cancelled'):
+        state = 'cancelled'
+    elif status in ('matched', 'filled') and matched == size:
+        state = 'filled'
+    elif status in ('live', 'open', 'active', 'delayed', 'matched'):
+        state = 'partially_filled' if matched else 'pending'
+    else:
+        state = 'unknown'
+
+    existing = db.scalar(select(TradeIntent).where(TradeIntent.external_order_id == order_id).with_for_update())
+    if existing and (existing.wallet_id != ident or not existing.external_asset_id):
+        return
+
+    association = db.execute(
+        select(MarketLink, MarketOutcome)
+        .join(PolyMarket, PolyMarket.id == MarketLink.market_id)
+        .join(MarketOutcome, MarketOutcome.market_id == PolyMarket.id)
+        .where(MarketLink.state == 'confirmed', PolyMarket.condition_id == condition, MarketOutcome.asset_id == asset)
+    ).one_or_none()
+    link, outcome = association or (None, None)
+    if existing:
+        if (
+            existing.external_asset_id != asset or existing.external_condition_id != condition
+            or existing.limit_price != price or existing.requested_size != size or existing.side != side
+        ):
+            return
+        if association and existing.game_id is None:
+            existing.game_id, existing.market_link_id, existing.outcome_id = link.game_id, link.id, outcome.id
+            request_binding_for_accepted_order(db, link.game_id)
+        if matched < existing.matched_size or existing.state in ('cancelled', 'filled') and state != existing.state:
+            return
+        existing.state, existing.matched_size, existing.updated_at = state, matched, now
+        if state == 'cancelled':
+            existing.cancel_state = 'confirmed'
+        return
+
+    result = db.execute(insert(TradeIntent).values(
+        id=uuid.uuid4(), wallet_id=ident, wallet_address=address, client_request_id=uuid.uuid4(),
+        request_fingerprint=order_id[2:].lower(),
+        game_id=link.game_id if link else None, market_link_id=link.id if link else None,
+        outcome_id=outcome.id if outcome else None, external_order_id=order_id,
+        external_asset_id=asset, external_condition_id=condition, side=side, limit_price=price,
+        requested_size=size, matched_size=matched, state=state,
+        cancel_state='confirmed' if state == 'cancelled' else None, created_at=order.created_at, updated_at=now,
+    ).on_conflict_do_nothing(index_elements=['external_order_id']))
+    if result.rowcount and link:
+        request_binding_for_accepted_order(db, link.game_id)
+
+
+def sync_external_orders(engine, settings, gateway_cls=Gateway):
+    for wallet in settings.wallets:
+        if not wallet.credential_ref:
+            continue
+        ident = wallet_id(wallet.wallet_address)
+        address = wallet.wallet_address.lower()
+        with Session(engine) as db, db.begin():
+            acquired = db.scalar(text('SELECT pg_try_advisory_xact_lock(hashtext(:key))'), {'key': 'external-orders:' + str(ident)})
+            if not acquired:
+                continue
+            now = db_now(db)
+            previous = db.execute(
+                text('SELECT attempted_at, succeeded_at FROM external_order_sync WHERE wallet_id=:wallet'), {'wallet': ident}
+            ).one_or_none()
+            if previous and previous.attempted_at > now - timedelta(minutes=1):
+                continue
+            start = now - timedelta(hours=1 if previous and previous.succeeded_at else 8)
+            tracked = db.scalars(select(TradeIntent.external_order_id).where(
+                TradeIntent.wallet_id == ident, TradeIntent.external_asset_id.is_not(None),
+                TradeIntent.created_at >= start, TradeIntent.state.in_(('pending', 'partially_filled', 'unknown')),
+            )).all()
+            error = None
+            try:
+                with gateway_cls(settings, wallet) as gateway:
+                    orders = discover(gateway, address, start, now, tracked)
+                with db.begin_nested():
+                    for order in orders:
+                        persist(db, ident, address, order, now)
+            except Exception:
+                log.exception('external_order_sync_failed wallet_id=%s', ident)
+                error = 'sync_failed'
+            db.execute(text("""
+                INSERT INTO external_order_sync (wallet_id, attempted_at, succeeded_at, error)
+                VALUES (:wallet, :now, :success, :error)
+                ON CONFLICT (wallet_id) DO UPDATE SET attempted_at=excluded.attempted_at,
+                    succeeded_at=coalesce(excluded.succeeded_at, external_order_sync.succeeded_at),
+                    error=excluded.error
+            """), {'wallet': ident, 'now': now, 'success': None if error else now, 'error': error})

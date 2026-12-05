@@ -243,11 +243,11 @@ def hide_old_settled_intents(query, cutoff=None):
     未结算的老订单仍保留，避免把待核对的交易藏起来。
     """
     cutoff = cutoff or settled_visibility_cutoff()
-    query = query.join(Game, Game.id == TradeIntent.game_id)
-    query = query.join(MarketLink, MarketLink.id == TradeIntent.market_link_id)
-    query = query.join(PolyMarket, PolyMarket.id == MarketLink.market_id)
+    query = query.outerjoin(Game, Game.id == TradeIntent.game_id)
+    query = query.outerjoin(MarketLink, MarketLink.id == TradeIntent.market_link_id)
+    query = query.outerjoin(PolyMarket, PolyMarket.id == MarketLink.market_id)
     settled = or_(score_verified_clause(Game), PolyMarket.accepting_orders.is_(False))
-    return query.where(~and_(Game.starts_at < cutoff, settled))
+    return query.where(or_(TradeIntent.game_id.is_(None), ~and_(Game.starts_at < cutoff, settled)))
 
 
 def _build_list_intents_query(
@@ -343,6 +343,18 @@ def list_intents(
 
     with Session(request.app.state.engine) as db:
         data = _fetch_intents_data(db, query, limit)
+        if game_id is None:
+            from sqlalchemy import text
+            from .market_api import wallet_id as configured_wallet_id
+
+            configured = {configured_wallet_id(w.wallet_address) for w in request.app.state.settings.wallets}
+            data['external_sync'] = [
+                {'wallet_id': str(row.wallet_id), 'attempted_at': row.attempted_at.isoformat(),
+                 'succeeded_at': row.succeeded_at.isoformat() if row.succeeded_at else None,
+                 'error': row.error}
+                for row in db.execute(text('SELECT wallet_id, attempted_at, succeeded_at, error FROM external_order_sync'))
+                if row.wallet_id in configured and (wallet_id is None or wallet_id == row.wallet_id)
+            ]
         return ok(request, data)
 
 
@@ -400,6 +412,8 @@ def resolution(request: Request, intent_id: uuid.UUID):
         intent = db.get(TradeIntent, intent_id)
         if not intent:
             return auth.error(request, 404, 'NOT_FOUND', '订单不存在')
+        if intent.game_id is None:
+            return auth.error(request, 409, 'MARKET_UNLINKED', '订单尚未关联赛事')
         game = db.get(Game, intent.game_id)
         link = db.get(MarketLink, intent.market_link_id)
         market = db.get(PolyMarket, link.market_id)
@@ -820,17 +834,19 @@ def fills(request: Request, intent_id: uuid.UUID):
             return auth.error(request, 404, 'NOT_FOUND', '订单不存在')
         if not intent.external_order_id:
             return auth.error(request, 409, 'ORDER_UNKNOWN', '订单编号未知，无法查询成交')
-        link = db.get(MarketLink, intent.market_link_id)
-        market = db.get(PolyMarket, link.market_id)
-        outcome = db.get(MarketOutcome, intent.outcome_id)
+        asset_id, condition_id = intent.external_asset_id, intent.external_condition_id
+        if not asset_id:
+            link = db.get(MarketLink, intent.market_link_id)
+            asset_id = db.get(MarketOutcome, intent.outcome_id).asset_id
+            condition_id = db.get(PolyMarket, link.market_id).condition_id
         try:
             wallet = wallet_for(request.app.state.settings, intent.wallet_id)
             if wallet.wallet_address != intent.wallet_address:
                 raise TradingError('wallet_mismatch', '订单钱包已变化')
             with Gateway(request.app.state.settings, wallet) as gateway:
                 records, truncated = gateway.fills(
-                    outcome.asset_id,
-                    market.condition_id,
+                    asset_id,
+                    condition_id,
                     intent.external_order_id,
                     intent.side,
                     intent.wallet_address,

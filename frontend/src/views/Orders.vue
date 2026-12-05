@@ -41,6 +41,7 @@ const pnlBadge=(o:any)=>{
 }
 
 const ordersBusy = ref(false)
+const externalSync = ref<{wallet_id:string, succeeded_at:string|null, error:string|null}[]>([])
 
 async function loadCombos(append = false): Promise<string[] | undefined> {
   if (comboBusy.value) return
@@ -70,6 +71,7 @@ async function load(append = false): Promise<string[] | undefined> {
     if(route.query.state==='unknown')query.set('state','unknown')
     if (append && nextCursor.value) query.set('cursor', nextCursor.value)
     const data = await api('/trade-intents?' + query)
+    externalSync.value = data.external_sync ?? []
     orders.value = append ? [...orders.value, ...data.items] : data.items
     nextCursor.value = data.next_cursor
     loaded.value = true
@@ -197,6 +199,7 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
     <div class="page-heading"><div><p class="eyebrow">ORDER STATUS</p><h1>交易记录</h1><p class="muted">已接受不等于成交；未知状态请对账，不要重复提交。开赛超过 24 小时且已结算的历史记录不再显示。</p></div></div>
     <p role="status" class="form-message">{{message}}</p>
     <button class="text-button" @click="refreshAll">刷新订单</button>
+    <p v-for="sync in externalSync" :key="sync.wallet_id" class="muted">外部订单同步{{sync.error ? '失败' : '成功'}} · 最近成功 {{orderTime(sync.succeeded_at)}}</p>
 
     <div class="order-columns">
     <section class="welcome-card" aria-label="单场交易记录">
@@ -204,8 +207,8 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
       <p class="scope-note">金额以赛果判断与 Polymarket 终态结算一致为准；粉色卡片可整仓赎回。</p>
       <p v-if="loaded && !orders.length">暂无已记录订单。</p>
       <article v-for="order in orders" :key="order.id" :id="'trade-'+order.id" :class="['market-card','order-card',{'is-redeemable':canRedeem('single',order.id)}]">
-        <h2 class="card-title"><span>{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span></span><span class="pnl-badge" :class="pnlBadge(order).cls" :title="pnlBadge(order).hint">{{pnlBadge(order).text}}</span></h2>
-        <p>{{order.home}} 对 {{order.away}} · {{shortQuestion(order.market_question)}} · {{order.outcome_label}}</p>
+        <h2 class="card-title"><span>{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<template v-if="order.source==='external'"> · 外部订单</template><span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span></span><span class="pnl-badge" :class="pnlBadge(order).cls" :title="pnlBadge(order).hint">{{pnlBadge(order).text}}</span></h2>
+        <p>{{order.game_id ? order.home + ' 对 ' + order.away : '未关联赛事'}} · {{shortQuestion(order.market_question)}} · {{order.outcome_label}}</p>
         <div class="order-times">
           <span>成交时间（最近一笔） {{orderTime(order.last_matched_at)}}</span>
           <span v-if="!order.last_matched_at && order.first_fill_observed_at">首次记录成交 {{orderTime(order.first_fill_observed_at)}}</span>
@@ -220,11 +223,11 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
           <span v-else-if="redeemInfo('single',order.id)?.state==='confirmed'" class="redeem-state">已赎回</span>
           <span v-else-if="redeemInfo('single',order.id)?.state==='unknown'" class="redeem-state redeem-state-warn">赎回结果未知</span>
           <RouterLink v-if="canClose(order)" class="text-button" :to="{path:'/orders/new/'+order.market_link_id+'/'+order.outcome_id,query:{close:order.id}}">立即平仓</RouterLink>
-          <button v-else class="text-button" disabled :title="closeHint(order)">{{order.close_blocked?'已结算 · 不可平仓':'立即平仓'}}</button>
+          <button v-else class="text-button" disabled :title="closeHint(order)">{{!order.game_id?'未关联赛事 · 不可平仓':order.close_blocked?'已结算 · 不可平仓':'立即平仓'}}</button>
           <button v-if="order.external_order_id" class="text-button" @click="loadFills(order.id)">查询成交记录</button>
-          <button class="text-button" @click="loadResolution(order.id)">核对赛果和市场结算</button>
+          <button v-if="order.game_id" class="text-button" @click="loadResolution(order.id)">核对赛果和市场结算</button>
           <details class="more-actions"><summary>更多</summary><div>
-            <button class="text-button" @click="action(order.id,'reconcile')">安排只读对账</button>
+            <button v-if="order.source!=='external'" class="text-button" @click="action(order.id,'reconcile')">安排只读对账</button>
             <button v-if="order.state==='unknown' && !order.external_order_id" class="text-button" @click="findCandidates(order.id)">查找相似未完成订单</button>
             <button v-if="order.external_order_id && ['pending','partially_filled','unknown'].includes(order.state) && (!order.cancel_state || order.cancel_state==='rejected')" class="text-button" @click="pendingCancel=order.id">撤单</button>
           </div></details>

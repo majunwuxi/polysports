@@ -295,10 +295,11 @@ def prefetch_intents(db, intents):
 def as_data(intent, db=None, fills=None, related=None):
     value = {
         'id': str(intent.id),
+        'source': 'external' if intent.external_asset_id else 'local',
         'wallet_id': str(intent.wallet_id),
-        'game_id': str(intent.game_id),
-        'market_link_id': str(intent.market_link_id),
-        'outcome_id': str(intent.outcome_id),
+        'game_id': str(intent.game_id) if intent.game_id else None,
+        'market_link_id': str(intent.market_link_id) if intent.market_link_id else None,
+        'outcome_id': str(intent.outcome_id) if intent.outcome_id else None,
         'side': intent.side,
         'order_type': intent.order_type,
         'parent_trade_id': str(intent.parent_trade_id) if intent.parent_trade_id else None,
@@ -313,6 +314,9 @@ def as_data(intent, db=None, fills=None, related=None):
         'created_at': intent.created_at.isoformat(),
         'updated_at': intent.updated_at.isoformat(),
     }
+    if intent.game_id is None:
+        return {**value, 'market_question': intent.external_condition_id, 'outcome_label': intent.external_asset_id,
+                'close_blocked': True, 'close_block_reason': '订单尚未关联赛事'}
     if db:
         if related is not None:
             game = related.get('game')

@@ -351,6 +351,8 @@ def process_one(engine, settings, owner, client=None, lease_seconds=120) -> bool
 
 def main():
     logging.basicConfig(level=logging.INFO)
+    from .external_order_sync import sync_external_orders
+
     settings = get_settings()
     engine = make_engine(settings)
     worker_id = uuid.uuid4()
@@ -373,6 +375,7 @@ def main():
                 if now - last_schedule >= SCHEDULE_SECONDS:
                     try:
                         ensure_scheduled(engine)
+                        sync_external_orders(engine, settings)
                     except Exception:
                         log.exception('scheduler_failed')
                     last_schedule = now
