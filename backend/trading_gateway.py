@@ -177,6 +177,8 @@ def ensure_geography(*, fresh=False) -> None:
 
 
 class Gateway:
+    client_cls = NoDeployClient
+
     def __init__(self, settings, wallet):
         self.settings = settings
         self.wallet = wallet
@@ -191,6 +193,7 @@ class Gateway:
         wallet = self.wallet
         return (
             id(self.settings),
+            self.client_cls,
             wallet.wallet_address.lower(),
             wallet.signer_address.lower(),
             wallet.wallet_type,
@@ -238,7 +241,7 @@ class Gateway:
         creds = ApiKeyCreds(apiKey=vals[0], secret=vals[1], passphrase=vals[2]) if all(vals) else None
         client = None
         try:
-            client = NoDeployClient.create(
+            client = self.client_cls.create(
                 private_key=credential.private_key.get_secret_value(),
                 wallet=Web3.to_checksum_address(self.wallet.wallet_address),
                 credentials=creds,

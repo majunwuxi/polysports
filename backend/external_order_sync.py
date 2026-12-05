@@ -13,9 +13,20 @@ from .market_api import wallet_id
 from .models import MarketLink, MarketOutcome, PolyMarket, TradeIntent
 from .result_binding import request_binding_for_accepted_order
 from .scheduler import db_now
-from .trading_gateway import Gateway
+from .trading_gateway import Gateway, NoDeployClient
 
 log = logging.getLogger(__name__)
+
+
+class OrderSyncClient(NoDeployClient):
+    def _ensure_wallet_ready(self):
+        # Gateway._credential has already checked the signer and verified smart
+        # wallet deployment through Polygon RPC. CLOB reads need no relayer.
+        return self
+
+
+class OrderSyncGateway(Gateway):
+    client_cls = OrderSyncClient
 
 
 def discover(gateway, address, start, end, tracked):
@@ -110,7 +121,7 @@ def persist(db, ident, address, order, now):
         request_binding_for_accepted_order(db, link.game_id)
 
 
-def sync_external_orders(engine, settings, gateway_cls=Gateway):
+def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
     for wallet in settings.wallets:
         if not wallet.credential_ref:
             continue
