@@ -108,7 +108,7 @@ from .models import (
     WatchedGame,
 )
 from .prefetch import objects_by_id, rows_by_attr
-from .sports_api import cursor_decode, cursor_encode
+from .sports_api import cursor_decode, cursor_encode, team_data
 
 
 class ComboLegBody(BaseModel):
@@ -275,8 +275,8 @@ def combo_data(db, row, fill=_MISSING, prefetch=None):
                 'market_link_id': str(leg.market_link_id),
                 'outcome_id': str(leg.outcome_id),
                 'position_id': leg.position_id,
-                'home': home.name_zh or home.source_name,
-                'away': away.name_zh or away.source_name,
+                'home': team_data(home)['name_zh'] or home.source_name,
+                'away': team_data(away)['name_zh'] or away.source_name,
                 'home_source_name': home.source_name,
                 'away_source_name': away.source_name,
                 'starts_at': game.starts_at.isoformat(),
@@ -749,8 +749,8 @@ def combo_resolution(request: Request, ident: uuid.UUID):
                     'leg_no': number,
                     'game_id': str(game.id),
                     'sport': game.sport,
-                    'home': home.name_zh or home.source_name,
-                    'away': away.name_zh or away.source_name,
+                    'home': team_data(home)['name_zh'] or home.source_name,
+                    'away': team_data(away)['name_zh'] or away.source_name,
                     'starts_at': game.starts_at.isoformat(),
                     'market_question': context['question'],
                     'outcome_label': context['outcome_label'],
