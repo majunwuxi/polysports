@@ -42,12 +42,15 @@ async function load(append=false) {
 watch(() => [props.gameId,props.refreshKey], () => { items.value=[]; more.value=false; void load() }, {immediate:true})
 </script>
 <template>
-  <article v-for="fill in items" :key="[fill.wallet,fill.tx,fill.token,fill.side].join('/')" class="market-card">
-    <strong>钱包组合成交 · {{fill.side==='BUY'?'买入':'卖出'}}</strong>
-    <p>{{fill.title}}</p>
-    <p>{{fill.size}} 份 · {{fill.amount}} pUSD · {{formatDateTimeSeconds(fill.traded_at)}} UTC+8</p>
-    <ul v-if="fill.legs.length"><li v-for="leg in fill.legs" :key="leg.condition">{{leg.title}} · {{leg.outcome}}</li></ul>
-    <p v-else>分腿信息待同步</p>
+  <article v-for="fill in items" :key="[fill.wallet,fill.tx,fill.token,fill.side].join('/')" class="market-card order-card match-order-card external-order-card">
+    <h3 class="card-title"><span>组合{{fill.side==='BUY'?'买入':'卖出'}} · 已成交</span><span class="external-order-source">钱包导入</span></h3>
+    <div class="buy-metrics wallet-fill-metrics">
+      <div class="buy-metric"><span class="buy-metric-label">成交份额</span><strong class="buy-metric-value">{{fill.size}} 份</strong></div>
+      <div class="buy-metric"><span class="buy-metric-label">成交金额</span><strong class="buy-metric-value">{{fill.amount}} pUSD</strong></div>
+    </div>
+    <p class="order-times">成交时间 {{formatDateTimeSeconds(fill.traded_at)}} UTC+8</p>
+    <div v-for="leg in fill.legs" :key="leg.condition" class="leg-chip">{{leg.title}} · {{leg.outcome}}</div>
+    <p v-if="!fill.legs.length">{{fill.title}} · 分腿信息待同步</p>
     <button v-if="fill.side==='BUY'" class="text-button" :disabled="checking[fillKey(fill)]" @click="check(fill)">{{checking[fillKey(fill)]?'核对中…':'核对组合胜负'}}</button>
     <div v-if="resolutions[fillKey(fill)]" role="status">
       <p>{{resolutions[fillKey(fill)].reason}}</p>

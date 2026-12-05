@@ -475,3 +475,10 @@ button.calendar-cell:hover { border-color: #b9cdc1; }
   .back-to-top { transition: none; }
   .back-to-top:hover, .back-to-top:active { transform: none; }
 }
+
+/* Imported fills share the order layout and use a distinct source color. */
+.order-history .external-order-card:not(.is-redeemable),
+.match-orders .external-order-card {background:#eff6fc;border-color:#cbddeb}
+.external-order-source {padding:3px 9px;border-radius:12px;background:#dcecf8;color:#315974;font-size:12px;font-weight:600}
+.external-order-card .buy-metric,.external-order-card .leg-chip {background:#f9fcff;border-color:#d7e5ef}
+@media(min-width:601px){.wallet-fill-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}

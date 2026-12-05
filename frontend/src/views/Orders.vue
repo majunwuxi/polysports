@@ -209,7 +209,7 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
       <h2>单场订单</h2>
       <p class="scope-note">金额以赛果判断与 Polymarket 终态结算一致为准；粉色卡片可整仓赎回。</p>
       <p v-if="loaded && !orders.length">暂无已记录订单。</p>
-      <article v-for="order in orders" :key="order.id" :id="'trade-'+order.id" :class="['market-card','order-card',{'is-redeemable':canRedeem('single',order.id)}]">
+      <article v-for="order in orders" :key="order.id" :id="'trade-'+order.id" :class="['market-card','order-card',{'external-order-card':order.source==='external','is-redeemable':canRedeem('single',order.id)}]">
         <h2 class="card-title"><span>{{order.side==='BUY'?'买入':'卖出'}} · {{orderStateName(order.state)}}<template v-if="order.source==='external'"> · 外部订单</template><span v-if="resultBadge(order.result_won)" class="result-badge" :class="resultBadge(order.result_won)?.cls">{{resultBadge(order.result_won)?.text}}</span></span><span class="pnl-badge" :class="pnlBadge(order).cls" :title="pnlBadge(order).hint">{{pnlBadge(order).text}}</span></h2>
         <p>{{order.game_id ? order.home + ' 对 ' + order.away : '未关联赛事'}} · {{shortQuestion(order.market_question)}} · {{order.outcome_label}}</p>
         <div class="order-times">
@@ -263,9 +263,9 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
 
     <section class="welcome-card" aria-label="组合交易记录">
       <h2>组合交易</h2>
-      <WalletComboActivity :refresh-key="activityRefresh" />
       <p class="scope-note">{{ route.query.state==='unknown' ? '显示提交结果待核实的组合。各腿赛果不代表订单已成交。' : '仅显示已确认组合；全部腿命中才算组合获胜；粉色卡片可整仓赎回。' }}</p>
       <button class="text-button" :disabled="comboBusy" @click="refreshCombos()">刷新组合记录</button>
+      <WalletComboActivity :refresh-key="activityRefresh" />
       <p v-if="comboError" role="alert">{{comboError}}</p>
       <p v-else-if="comboLoaded && !combos.length">暂无本站已确认的组合交易。</p>
       <article v-for="combo in combos" :key="combo.id" :id="'trade-'+combo.id" :class="['market-card','order-card',{'is-redeemable':canRedeem('combo',combo.id)}]">
