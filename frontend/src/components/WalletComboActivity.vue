@@ -4,14 +4,21 @@ import {api} from '../api'
 import {formatDateTimeSeconds} from '../utils/format'
 
 const props = defineProps<{gameId?:string, refreshKey?:number}>()
+type Pnl = {tone:string, label?:string, detail?:string}
 type Fill = {wallet:string, tx:string, token:string, side:string, title:string, size:string, amount:string,
-  traded_at:string, by_score:boolean|null, legs:{condition:string, title:string, outcome:string, result_won:boolean|null, first_poll_at:string|null}[]}
+  traded_at:string, by_score:boolean|null, pnl?:Pnl|null, legs:{condition:string, title:string, outcome:string, result_won:boolean|null, first_poll_at:string|null}[]}
 const items = ref<Fill[]>([])
 const more = ref(false), error = ref(false), busy = ref(false)
 const resolutions = ref<Record<string,any>>({})
 const checking = ref<Record<string,boolean>>({})
 function fillKey(fill:Fill) { return [fill.wallet,fill.tx,fill.token,fill.side].join('/') }
 function verdict(value:unknown) { return value === true ? '命中' : value === false ? '未命中' : '待确认' }
+function pnlBadge(fill:Fill) {
+  const p = fill.pnl
+  if (p && ['profit','loss','flat'].includes(p.tone)) return {cls:'pnl-'+p.tone, text:p.label||'', hint:p.detail||''}
+  if (p?.tone === 'na') return {cls:'pnl-pending', text:p.label||'平仓不适用', hint:p.detail||''}
+  return {cls:'pnl-pending', text:p?.label||'盈亏待确认', hint:p?.detail||'赛果或成交数据未齐，暂不标注金额'}
+}
 async function check(fill:Fill) {
   const key = fillKey(fill)
   checking.value[key] = true
@@ -43,7 +50,7 @@ watch(() => [props.gameId,props.refreshKey], () => { items.value=[]; more.value=
 </script>
 <template>
   <article v-for="fill in items" :key="[fill.wallet,fill.tx,fill.token,fill.side].join('/')" class="market-card order-card match-order-card external-order-card">
-    <h3 class="card-title"><span>组合{{fill.side==='BUY'?'买入':'卖出'}} · 已成交</span><span class="external-order-source">钱包导入</span></h3>
+    <h3 class="card-title"><span>组合{{fill.side==='BUY'?'买入':'卖出'}} · 已成交</span><span class="external-order-source">钱包导入</span><span class="pnl-badge" :class="pnlBadge(fill).cls" :title="pnlBadge(fill).hint">{{pnlBadge(fill).text}}</span></h3>
     <div class="buy-metrics wallet-fill-metrics">
       <div class="buy-metric"><span class="buy-metric-label">成交份额</span><strong class="buy-metric-value">{{fill.size}} 份</strong></div>
       <div class="buy-metric"><span class="buy-metric-label">成交金额</span><strong class="buy-metric-value">{{fill.amount}} pUSD</strong></div>

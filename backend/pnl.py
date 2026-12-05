@@ -143,6 +143,8 @@ def combo_pnl(*, direction, by_score, quantity=None, quote=None, fill=None):
             origin = (
                 '签名接受订单的 makerAmount/takerAmount'
                 if fill.get('source') == 'signed_order'
+                else '钱包导入的组合实际成交金额'
+                if fill.get('source') == 'wallet_activity'
                 else '官方签名报价按 micro-USDC 精度重建的成交金额'
             )
             detail = (

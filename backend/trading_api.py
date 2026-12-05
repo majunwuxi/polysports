@@ -933,14 +933,21 @@ def wallet_combo_activity(request: Request, game_id: uuid.UUID | None = None, of
             )) ORDER BY traded_at DESC, wallet, tx, token, side LIMIT 51 OFFSET :offset
         """), {'wallets': wallets, 'game': game_id, 'offset': offset}).mappings().all()
         from .combo_resolution import summarize_combo
+        from .pnl import combo_pnl
 
         items = []
         for row in rows[:50]:
             legs = row['legs']
             scores = wallet_leg_scores(db, legs)
+            by_score = summarize_combo(scores, direction=row['side'])['by_score']
+            pnl = combo_pnl(
+                direction=row['side'],
+                by_score=by_score,
+                fill={'state': 'confirmed', 'cost': row['amount'], 'size': row['size'], 'source': 'wallet_activity'},
+            )
             items.append({**row, 'traded_at': row['traded_at'].isoformat(), 'size': str(row['size']),
                           'amount': str(row['amount']), 'legs': [dict(leg, **score) for leg, score in zip(legs, scores)],
-                          'by_score': summarize_combo(scores, direction=row['side'])['by_score']})
+                          'by_score': by_score, 'pnl': pnl})
         return ok(request, {'items': items, 'more': len(rows) > 50})
 
 
