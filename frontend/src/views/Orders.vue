@@ -199,7 +199,7 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
     <div class="page-heading"><div><p class="eyebrow">ORDER STATUS</p><h1>交易记录</h1><p class="muted">已接受不等于成交；未知状态请对账，不要重复提交。开赛超过 24 小时且已结算的历史记录不再显示。</p></div></div>
     <p role="status" class="form-message">{{message}}</p>
     <button class="text-button" @click="refreshAll">刷新订单</button>
-    <p v-for="sync in externalSync" :key="sync.wallet_id" class="muted">外部订单同步{{sync.error ? '失败' : '成功'}} · 最近成功 {{orderTime(sync.succeeded_at)}}</p>
+    <p v-for="sync in externalSync" :key="sync.wallet_id" class="muted">外部订单同步{{sync.error === 'history_unavailable' ? '部分完成（成交查询暂不可用）' : sync.error ? '失败' : '成功'}} · 最近成功 {{orderTime(sync.succeeded_at)}}</p>
 
     <div class="order-columns">
     <section class="welcome-card" aria-label="单场交易记录">

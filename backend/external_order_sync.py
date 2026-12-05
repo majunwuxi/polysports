@@ -29,15 +29,19 @@ class OrderSyncGateway(Gateway):
     client_cls = OrderSyncClient
 
 
-def discover(gateway, address, start, end, tracked):
+def discover_open(gateway, start, end):
     orders = {}
-    ids = set(tracked)
     list_orders = (gateway.client.list_wallet_open_orders if gateway.wallet.wallet_type == 'DEPOSIT_WALLET'
                    else gateway.client.list_open_orders)
     for page in list_orders():
         for order in page.items:
             if start <= order.created_at <= end:
                 orders[str(order.id)] = order
+    return orders
+
+
+def discover_history(gateway, address, start, end, tracked, orders):
+    ids = set(tracked)
     for page in gateway.client.list_account_trades(after=str(int(start.timestamp()))):
         for trade in page.items:
             if not start <= trade.matched_at <= end:
@@ -52,7 +56,6 @@ def discover(gateway, address, start, end, tracked):
         except RequestRejectedError as exc:
             if exc.status != 404:
                 raise
-    return [order for order in orders.values() if start <= order.created_at <= end]
 
 
 def persist(db, ident, address, order, now):
@@ -145,10 +148,18 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
             error = None
             try:
                 with gateway_cls(settings, wallet) as gateway:
-                    orders = discover(gateway, address, start, now, tracked)
+                    orders = discover_open(gateway, start, now)
+                    try:
+                        discover_history(gateway, address, start, now, tracked, orders)
+                    except RequestRejectedError as exc:
+                        if not 500 <= exc.status < 600:
+                            raise
+                        error = 'history_unavailable'
+                        log.warning('external_order_history_unavailable wallet_id=%s status=%s', ident, exc.status)
                 with db.begin_nested():
-                    for order in orders:
-                        persist(db, ident, address, order, now)
+                    for order in orders.values():
+                        if start <= order.created_at <= now:
+                            persist(db, ident, address, order, now)
             except Exception:
                 log.exception('external_order_sync_failed wallet_id=%s', ident)
                 error = 'sync_failed'
