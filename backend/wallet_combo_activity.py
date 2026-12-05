@@ -3,7 +3,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from .result_binding import request_binding_for_accepted_order
@@ -120,3 +120,43 @@ def schedule_imported_combo_games(engine, settings):
                 request_binding_for_accepted_order(db, game_id)
             else:
                 watch_game(db, game_id)
+
+
+WALLET_ONLY_FILL = """NOT EXISTS (
+                SELECT 1 FROM combo_rfqs r LEFT JOIN combo_fills f ON f.rfq_id=r.id
+                WHERE r.state='confirmed' AND lower(r.wallet_address)=a.wallet AND r.direction=a.side
+                AND (lower(r.tx_hash)=lower(a.tx) OR lower(f.tx_hash)=lower(a.tx)
+                     OR (r.tx_hash IS NULL AND f.tx_hash IS NULL AND r.combo_position_id=a.token
+                         AND coalesce(f.size, CASE WHEN r.direction='BUY' THEN r.quote_receive ELSE r.quantity END)=a.size
+                         AND a.traded_at BETWEEN r.accept_started_at - interval '10 seconds'
+                                             AND r.accept_started_at + interval '90 seconds'))
+            )"""
+
+
+def wallet_leg_scores(db, legs):
+    from .close_policy import game_result_state
+    from .models import Game, MarketLink, PolyMarket, Team
+    from .order_resolution import judge_score_detail
+    from .scheduler import first_delay
+
+    items = []
+    for leg in legs:
+        game = db.scalar(select(Game).where(Game.provider == 'polymarket', Game.external_id == leg.get('game')))
+        if not game:
+            game = db.scalar(select(Game).join(MarketLink, MarketLink.game_id == Game.id)
+                             .join(PolyMarket, PolyMarket.id == MarketLink.market_id)
+                             .where(MarketLink.state == 'confirmed', PolyMarket.condition_id == leg['condition']))
+        won, basis = None, '外部赛果尚未核实'
+        finished, verified = game_result_state(db, game)
+        if verified or (game and game.provider != 'polymarket' and finished):
+            won, basis = judge_score_detail(sport=game.sport, question=leg.get('title'),
+                outcome_label=leg.get('outcome'), home=db.get(Team, game.home_team_id).source_name,
+                away=db.get(Team, game.away_team_id).source_name, home_score=game.home_score,
+                away_score=game.away_score, provider_status=game.provider_status)
+        items.append({'game_id': str(game.id) if game else None, 'sport': game.sport if game else None,
+                      'score_verified': verified or bool(game and game.provider != 'polymarket' and finished),
+                      'first_poll_at': (game.starts_at + first_delay(game.sport)).isoformat() if game else None,
+                      'result_won': won, 'market_question': leg.get('title'), 'outcome_label': leg.get('outcome'),
+                      'condition_id': leg['condition'], 'outcome_index': leg.get('index'),
+                      'result_judgment': {'outcome_won': won, 'basis': basis}})
+    return items

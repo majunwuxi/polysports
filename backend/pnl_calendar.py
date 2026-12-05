@@ -14,21 +14,23 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from .combo_api import combo_data, combo_prefetch
 from .models import ComboRFQ, TradeFill, TradeIntent
 from .order_resolution import judge_score_detail
-from .pnl import single_pnl
+from .pnl import confirmed_cost, single_pnl
+from .combo_resolution import summarize_combo
+from .wallet_combo_activity import WALLET_ONLY_FILL, wallet_leg_scores
 from .prefetch import rows_by_attr
 from .trading import prefetch_intents
 
 TZ8 = timezone(timedelta(hours=8))
 CALENDAR_SHIFT = timedelta(hours=12)
 STEP = Decimal('0.0001')
-SPORT_ORDER = ('football', 'nba', 'mixed')
-SPORT_NAMES = {'football': '足球', 'nba': '篮球', 'mixed': '跨运动组合'}
+SPORT_ORDER = ('football', 'nba', 'mixed', 'unknown')
+SPORT_NAMES = {'football': '足球', 'nba': '篮球', 'mixed': '跨运动组合', 'unknown': '未关联赛事'}
 SETTLED_TONES = ('profit', 'loss', 'flat')
 
 # 一笔投注在日历里的结算状态，三档互斥、不可混用：
@@ -99,7 +101,10 @@ def _sport_of_combo(data) -> str | None:
 def single_item(intent, related, fills) -> dict | None:
     """一笔单场订单的日历条目；无法确定运动或订单时返回 None。"""
     game = related.get('game')
-    if game is None:
+    imported = bool(getattr(intent, 'external_asset_id', None))
+    if game is None and not imported:
+        return None
+    if imported and not (intent.matched_size and intent.matched_size > 0):
         return None
     market = related.get('market')
     outcome = related.get('outcome')
@@ -107,7 +112,7 @@ def single_item(intent, related, fills) -> dict | None:
     away = related.get('away')
     binding = related.get('binding')
     verified = bool(
-        binding
+        game and binding
         and binding.state == 'bound'
         and game.status == 'finished'
         and game.home_score is not None
@@ -146,6 +151,10 @@ def single_item(intent, related, fills) -> dict | None:
     state = SETTLED if settled else UNPRICED if unpriced else PENDING
     cost = _dec(pnl.get('cost'))
     estimated = bool(pnl.get('estimated'))
+    if imported:
+        exact = confirmed_cost(payload, intent.matched_size)
+        cost = exact if exact is not None else intent.matched_size * intent.limit_price
+        estimated = exact is None
     if cost is None:
         price = _dec(intent.limit_price) or Decimal(0)
         shares = _dec(intent.matched_size)
@@ -154,7 +163,8 @@ def single_item(intent, related, fills) -> dict | None:
         estimated = True
     return {
         'kind': 'single',
-        'sport': game.sport,
+        'sport': game.sport if game else 'unknown',
+        'imported': imported,
         'bet': {
             'id': str(intent.id),
             'won': won,
@@ -226,7 +236,9 @@ def collect_items(db: Session, start: datetime, end: datetime) -> list[dict]:
                 TradeIntent.created_at >= start,
                 TradeIntent.created_at < end,
                 TradeIntent.side == 'BUY',
-                TradeIntent.state.notin_(('rejected', 'cancelled')),
+                or_(TradeIntent.state.notin_(('rejected', 'cancelled')),
+                    (TradeIntent.external_asset_id.is_not(None)) & (TradeIntent.state == 'cancelled') &
+                    (TradeIntent.matched_size > 0)),
             )
         )
     )
@@ -259,6 +271,22 @@ def collect_items(db: Session, start: datetime, end: datetime) -> list[dict]:
             if item is not None:
                 item['day'] = calendar_day(row.created_at)
                 items.append(item)
+    wallet_fills = db.execute(text(f"""
+        SELECT a.* FROM wallet_combo_activity a WHERE a.side='BUY'
+        AND a.traded_at >= :start AND a.traded_at < :end AND {WALLET_ONLY_FILL}
+    """), {'start': start, 'end': end}).mappings()
+    for fill in wallet_fills:
+        legs = wallet_leg_scores(db, fill['legs'])
+        won = summarize_combo(legs)['by_score']
+        sport = _sport_of_combo({'legs': legs}) if legs and all(leg['sport'] for leg in legs) else None
+        state = SETTLED if won is not None else UNPRICED if legs and all(leg['score_verified'] for leg in legs) else PENDING
+        items.append({
+            'kind': 'combo', 'sport': sport or 'unknown', 'day': calendar_day(fill['traded_at']),
+            'state': state, 'cost': fill['amount'], 'estimated': False, 'imported': True,
+            'payout': fill['size'] if won is True else Decimal(0) if won is False else None,
+            'bet': {'id': ':'.join((fill['wallet'], fill['tx'], fill['token'])), 'won': won, 'legs': legs}
+                   if won is not None else None,
+        })
     return items
 
 
@@ -279,6 +307,9 @@ def _add(bucket: dict, item: dict) -> None:
     if state == UNPRICED:
         # 盈亏待核实：投入与盈亏都按 0 计入合计，只保留笔数标注。
         # 金额无处核实，既不并入 invested，也不并入 settled_invested。
+        if item.get('imported'):
+            bucket['invested'] += item['cost']
+            bucket['has_estimate'] |= item['estimated']
         bucket['unpriced_count'] += 1
         return
     bucket['invested'] += item['cost']

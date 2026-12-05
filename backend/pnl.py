@@ -79,7 +79,7 @@ def _result(*, pnl: Decimal, cost: Decimal, payout: Decimal, basis, estimated, d
     }
 
 
-def _confirmed_cost(fills, shares: Decimal):
+def confirmed_cost(fills, shares: Decimal):
     """与 settlement_amounts 同源：CONFIRMED 明细完整覆盖成交份额才返回真实成本。"""
     confirmed = [x for x in (fills or []) if str(x.get('status', '')).upper() == 'CONFIRMED']
     total = Decimal(0)
@@ -106,7 +106,7 @@ def single_pnl(*, side, matched_size, limit_price, result_won, fills=None, score
     with localcontext() as context:
         context.prec = 60
         payout = shares if result_won else Decimal(0)
-        cost = _confirmed_cost(fills, shares)
+        cost = confirmed_cost(fills, shares)
         if cost is not None:
             basis, estimated = 'confirmed_fills', False
             detail = (

@@ -918,19 +918,13 @@ def fills(request: Request, intent_id: uuid.UUID):
 
 @router.get('/wallet-combo-activity')
 def wallet_combo_activity(request: Request, game_id: uuid.UUID | None = None, offset: int = Query(0, ge=0)):
+    from .wallet_combo_activity import WALLET_ONLY_FILL, wallet_leg_scores
+
     wallets = [wallet.wallet_address.lower() for wallet in request.app.state.settings.wallets]
     with Session(request.app.state.engine) as db:
-        rows = db.execute(text("""
+        rows = db.execute(text(f"""
             SELECT a.* FROM wallet_combo_activity a
-            WHERE wallet=ANY(:wallets) AND NOT EXISTS (
-                SELECT 1 FROM combo_rfqs r LEFT JOIN combo_fills f ON f.rfq_id=r.id
-                WHERE r.state='confirmed' AND lower(r.wallet_address)=a.wallet AND r.direction=a.side
-                AND (lower(r.tx_hash)=lower(a.tx) OR lower(f.tx_hash)=lower(a.tx)
-                     OR (r.tx_hash IS NULL AND f.tx_hash IS NULL AND r.combo_position_id=a.token
-                         AND coalesce(f.size, CASE WHEN r.direction='BUY' THEN r.quote_receive ELSE r.quantity END)=a.size
-                         AND a.traded_at BETWEEN r.accept_started_at - interval '10 seconds'
-                                             AND r.accept_started_at + interval '90 seconds'))
-            ) AND (CAST(:game AS uuid) IS NULL OR EXISTS (
+            WHERE wallet=ANY(:wallets) AND {WALLET_ONLY_FILL} AND (CAST(:game AS uuid) IS NULL OR EXISTS (
                 SELECT 1 FROM jsonb_array_elements(a.legs) leg JOIN games g ON g.id=CAST(:game AS uuid)
                 WHERE (g.provider='polymarket' AND g.external_id=leg->>'game') OR EXISTS (
                     SELECT 1 FROM market_links l JOIN poly_markets m ON m.id=l.market_id
@@ -954,7 +948,7 @@ def wallet_combo_activity(request: Request, game_id: uuid.UUID | None = None, of
 def wallet_combo_resolution(request: Request, wallet: str, tx: str, token: str, side: str):
     import httpx
     from .combo_api import resolve_combo_items
-    from .wallet_combo_activity import position_legs
+    from .wallet_combo_activity import position_legs, wallet_leg_scores
 
     wallet = wallet.lower()
     if wallet not in {w.wallet_address.lower() for w in request.app.state.settings.wallets}:
@@ -974,31 +968,3 @@ def wallet_combo_resolution(request: Request, wallet: str, tx: str, token: str, 
         items = wallet_leg_scores(db, legs)
     summary = resolve_combo_items(items, side)
     return ok(request, {**summary, 'legs': items})
-
-
-def wallet_leg_scores(db, legs):
-    from .close_policy import game_result_state
-    from .models import Team
-    from .order_resolution import judge_score_detail
-    from .scheduler import first_delay
-
-    items = []
-    for leg in legs:
-        game = db.scalar(select(Game).where(Game.provider == 'polymarket', Game.external_id == leg.get('game')))
-        if not game:
-            game = db.scalar(select(Game).join(MarketLink, MarketLink.game_id == Game.id)
-                             .join(PolyMarket, PolyMarket.id == MarketLink.market_id)
-                             .where(MarketLink.state == 'confirmed', PolyMarket.condition_id == leg['condition']))
-        won, basis = None, '外部赛果尚未核实'
-        finished, verified = game_result_state(db, game)
-        if verified or (game and game.provider != 'polymarket' and finished):
-            won, basis = judge_score_detail(sport=game.sport, question=leg.get('title'),
-                outcome_label=leg.get('outcome'), home=db.get(Team, game.home_team_id).source_name,
-                away=db.get(Team, game.away_team_id).source_name, home_score=game.home_score,
-                away_score=game.away_score, provider_status=game.provider_status)
-        items.append({'game_id': str(game.id) if game else None,
-                      'first_poll_at': (game.starts_at + first_delay(game.sport)).isoformat() if game else None,
-                      'result_won': won, 'market_question': leg.get('title'), 'outcome_label': leg.get('outcome'),
-                      'condition_id': leg['condition'], 'outcome_index': leg.get('index'),
-                      'result_judgment': {'outcome_won': won, 'basis': basis}})
-    return items
