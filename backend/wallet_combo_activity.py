@@ -30,8 +30,8 @@ def pages(client, path, params):
 
 
 def position_legs(client, wallet, condition, token, events):
-    for position in pages(client, 'positions/combos', {'user': wallet, 'condition_id': condition}):
-        if (position['proxy_wallet'].lower() != wallet or position['combo_condition_id'] != condition
+    for position in pages(client, 'positions/combos', {'user': wallet, **({'condition_id': condition} if condition else {})}):
+        if (position['proxy_wallet'].lower() != wallet or (condition and position['combo_condition_id'] != condition)
                 or str(position['combo_position_id']) != token):
             continue
         result = []
@@ -44,7 +44,7 @@ def position_legs(client, wallet, condition, token, events):
                 response.raise_for_status()
                 data = response.json()
                 events[event_id] = str(data.get('gameId') or '') if str(data.get('id')) == event_id else ''
-            result.append({'condition': leg['leg_condition_id'], 'game': events.get(event_id, ''),
+            result.append({'index': leg['leg_outcome_index'], 'condition': leg['leg_condition_id'], 'game': events.get(event_id, ''),
                            'title': market.get('question') or market.get('title') or event.get('event_title'),
                            'outcome': leg.get('leg_outcome_label') or market.get('outcome')})
         return result

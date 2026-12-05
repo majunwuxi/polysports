@@ -770,6 +770,16 @@ def combo_resolution(request: Request, ident: uuid.UUID):
                     'outcome_index': outcome.outcome_index if outcome else None,
                 }
             )
+    summary = resolve_combo_items(items, meta['direction'])
+    return {'data': {**meta, 'legs': items, **summary}, 'request_id': request.state.request_id}
+
+
+def resolve_combo_items(items, direction):
+    import httpx
+    from .combo_resolution import leg_agreement, summarize_combo
+    from .order_resolution import read_resolution
+    from .sports_sources import SourceError
+
     with httpx.Client() as client:
         for position, item in enumerate(items):
             condition, index = item['condition_id'], item['outcome_index']
@@ -804,7 +814,8 @@ def combo_resolution(request: Request, ident: uuid.UUID):
             item['result_won'] = item['result_judgment']['outcome_won']
             item['market_won'] = detail['outcome_won'] if detail['state'] == 'resolved' else None
             item['leg_agreement'] = leg_agreement(item)
-    summary = summarize_combo(items, direction=meta['direction'])
+    summary = summarize_combo(items, direction=direction)
     if len(items) > MAX_RESOLUTION_LEGS:
         summary['notice'] += f' 本次仅核对前 {MAX_RESOLUTION_LEGS} 条腿，其余腿未查询市场终态。'
-    return {'data': {**meta, 'legs': items, **summary}, 'request_id': request.state.request_id}
+    return summary
+
