@@ -2,6 +2,7 @@
 import {ref, watch} from 'vue'
 import {api} from '../api'
 import {formatDateTimeSeconds} from '../utils/format'
+import {resultBadge} from '../utils/labels'
 
 const props = defineProps<{gameId?:string, refreshKey?:number}>()
 type Pnl = {tone:string, label?:string, detail?:string}
@@ -57,7 +58,7 @@ watch(() => [props.gameId,props.refreshKey], () => { items.value=[]; more.value=
     </div>
     <p class="order-times">成交时间 {{formatDateTimeSeconds(fill.traded_at)}} UTC+8</p>
     <div v-for="leg in fill.legs" :key="leg.condition" class="leg-chip">{{leg.title}} · {{leg.outcome}}
-      <template v-if="fill.side==='BUY'"> · {{verdict(leg.result_won)}}
+      <template v-if="fill.side==='BUY'"><span v-if="resultBadge(leg.result_won)" class="result-badge" :class="resultBadge(leg.result_won)?.cls">{{resultBadge(leg.result_won)?.text}}</span><span v-else> · {{verdict(leg.result_won)}}</span>
         <div v-if="leg.first_poll_at" class="order-times">首轮比分查询 {{formatDateTimeSeconds(leg.first_poll_at)}} UTC+8</div>
       </template>
     </div>
