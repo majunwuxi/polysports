@@ -16,7 +16,8 @@ from fastapi import FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 
 from . import (
     auth,
@@ -141,15 +142,29 @@ def create_app() -> FastAPI:
         app.state.settings = settings
         app.state.engine = make_engine(settings)
         combo_lock = None
+        combo_lock_engine = None
         if settings.combo_execution_enabled:
             try:
-                combo_lock = app.state.engine.connect()
+                lock_url = settings.database_url.get_secret_value()
+                lock_kwargs: dict = {'poolclass': NullPool}
+                if lock_url.startswith('postgresql'):
+                    lock_kwargs['connect_args'] = {
+                        'connect_timeout': 10,
+                        'keepalives': 1,
+                        'keepalives_idle': 30,
+                        'keepalives_interval': 10,
+                        'keepalives_count': 3,
+                    }
+                combo_lock_engine = create_engine(lock_url, **lock_kwargs)
+                combo_lock = combo_lock_engine.connect()
                 if not combo_lock.scalar(text("SELECT pg_try_advisory_lock(hashtext('polysports-combo-api'))")):
                     raise RuntimeError('组合交易仅支持单个 API 进程')
                 combo_lock.commit()
             except BaseException:
                 if combo_lock is not None:
                     combo_lock.close()
+                if combo_lock_engine is not None:
+                    combo_lock_engine.dispose()
                 app.state.engine.dispose()
                 raise
         logger.info(json.dumps({"event": "application_started", "environment": settings.environment}))
@@ -160,6 +175,8 @@ def create_app() -> FastAPI:
         finally:
             if combo_lock is not None:
                 combo_lock.close()
+            if combo_lock_engine is not None:
+                combo_lock_engine.dispose()
             from .trading_gateway import close_gateway_clients
 
             close_gateway_clients()

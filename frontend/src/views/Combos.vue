@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { ref, computed, onActivated, onMounted, onUnmounted, watch, nextTick } from 'vue'
-import { session, logout, clearSession, ApiError } from '../auth'
+import { session } from '../auth'
+import { useSignOut } from '../composables/useSignOut'
 import { api } from '../api'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { formatDateTimeSeconds } from '../utils/format'
 import { computeAutoBudget, trimDecimal } from '../utils/budget'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
 
-const router = useRouter(),
-  route = useRoute(),
+const route = useRoute(),
   legs = ref<any[]>([]),
   wallets = ref<any[]>([]),
   wallet = ref(''),
@@ -376,19 +376,7 @@ function clearPending() {
   ack.value = false
 }
 
-async function signOut() {
-  try {
-    await logout()
-    await router.replace('/login')
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 401) {
-      clearSession()
-      await router.replace('/login')
-    } else {
-      message.value = '退出请求未确认，请重试。'
-    }
-  }
-}
+const signOut = useSignOut(message)
 
 let closeRevision = 0
 async function initialize() {

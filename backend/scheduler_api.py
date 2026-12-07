@@ -232,16 +232,21 @@ def watches(
     with Session(request.app.state.engine) as db:
         rows = list(db.execute(query.order_by(sort_due, WatchedGame.id).limit(limit + 1)))
         items = rows[:limit]
+        watch_ids = [row[0].id for row in items]
+        jobs_by_watch = (
+            {
+                job.watched_game_id: job
+                for job in db.scalars(
+                    select(Job).where(Job.watched_game_id.in_(watch_ids), Job.kind == 'result_poll')
+                )
+            }
+            if watch_ids
+            else {}
+        )
         return ok(
             request,
             {
-                'items': [
-                    watch_data(
-                        row[0],
-                        db.scalar(select(Job).where(Job.watched_game_id == row[0].id, Job.kind == 'result_poll')),
-                    )
-                    for row in items
-                ],
+                'items': [watch_data(row[0], jobs_by_watch.get(row[0].id)) for row in items],
                 'next_cursor': cursor_encode([items[-1].sort_due.isoformat(), str(items[-1][0].id)])
                 if len(rows) > limit
                 else None,

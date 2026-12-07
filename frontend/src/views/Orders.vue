@@ -3,9 +3,10 @@ import WalletSingleMetrics from "../components/WalletSingleMetrics.vue"
 import WalletComboActivity from "../components/WalletComboActivity.vue"
 import ComboBuyMetrics from '../components/ComboBuyMetrics.vue'
 import {computed,onActivated,onMounted,ref,watch} from 'vue'
-import {useRoute,useRouter} from 'vue-router'
+import {useRoute} from 'vue-router'
 import {formatDateTimeSeconds} from '../utils/format'
-import {session,logout,clearSession,ApiError} from '../auth'
+import {session} from '../auth'
+import {useSignOut} from '../composables/useSignOut'
 import {api} from '../api'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
@@ -14,7 +15,7 @@ import ComboLegDetails from '../components/ComboLegDetails.vue'
 import ComboResolution from '../components/ComboResolution.vue'
 import {cancelStateName,comboResult,comboStateName,orderStateName,resultBadge} from '../utils/labels'
 const route=useRoute()
-const router=useRouter(),menuOpen=ref(false),orders=ref<any[]>([]),loaded=ref(false),message=ref(''),pendingCancel=ref<string|null>(null),recoveryId=ref<string|null>(null),candidates=ref<any[]>([]),fillOrder=ref<string|null>(null),fills=ref<any[]>([]),fillsTruncated=ref(false),attachId=ref(''),ack=ref(false)
+const menuOpen=ref(false),orders=ref<any[]>([]),loaded=ref(false),message=ref(''),pendingCancel=ref<string|null>(null),recoveryId=ref<string|null>(null),candidates=ref<any[]>([]),fillOrder=ref<string|null>(null),fills=ref<any[]>([]),fillsTruncated=ref(false),attachId=ref(''),ack=ref(false)
 const walletRows = ref<any[]>([])
 const singleLimit = ref(20), comboLimit = ref(20)
 function timestamp(value?: string) {
@@ -268,7 +269,7 @@ async function attach(){
   }catch(e){message.value=e instanceof Error?e.message:'订单编号关联失败。'}
   finally{attachBusy.value=false}
 }
-async function signOut(){try{await logout();await router.replace('/login')}catch(e){if(e instanceof ApiError&&e.status===401){clearSession();await router.replace('/login')}else message.value='退出请求未确认，请重试。'}}
+const signOut = useSignOut(message)
 const comboResolutionId=ref<string|null>(null),comboResolution=ref<any>(null)
 async function loadComboResolution(id:string){
   const revision=++comboResolutionRevision

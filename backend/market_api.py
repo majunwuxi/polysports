@@ -27,6 +27,7 @@ from .models import (
     Team,
     TradeIntent,
 )
+from .prefetch import objects_by_id, rows_by_attr
 from .scheduler import db_now
 
 router = APIRouter(prefix='/api/v1')
@@ -72,14 +73,23 @@ def live_markets(request: Request, game_id: uuid.UUID):
         return auth.error(request, 503, 'MARKETS_UNAVAILABLE', 'Polymarket 市场查询失败，请稍后重试')
 
 
-def link_data(db, link):
-    market = db.get(PolyMarket, link.market_id)
-    event = db.get(PolyEvent, market.poly_event_id)
+def link_data(db, link, prefetched=None):
+    if prefetched is not None:
+        market = prefetched['markets'].get(link.market_id)
+        event = prefetched['events'].get(market.poly_event_id) if market else None
+        outcomes = prefetched['outcomes'].get(market.id, []) if market else []
+    else:
+        market = db.get(PolyMarket, link.market_id)
+        event = db.get(PolyEvent, market.poly_event_id)
+        outcomes = list(
+            db.scalars(
+                select(MarketOutcome)
+                .where(MarketOutcome.market_id == market.id)
+                .order_by(MarketOutcome.outcome_index)
+            )
+        )
     valid = valid_link(db, link, require_confirmed=False)
     state = 'stale' if link.state == 'confirmed' and not valid else link.state
-    outcomes = db.scalars(
-        select(MarketOutcome).where(MarketOutcome.market_id == market.id).order_by(MarketOutcome.outcome_index)
-    )
     return {
         'link': {
             'id': str(link.id),
@@ -128,13 +138,22 @@ def list_markets(request: Request, game_id: uuid.UUID):
         if not db.get(Game, game_id):
             return auth.error(request, 404, 'NOT_FOUND', '赛事不存在')
         refresh = db.get(MarketRefresh, game_id)
-        links = db.scalars(
-            select(MarketLink).where(MarketLink.game_id == game_id).order_by(MarketLink.created_at, MarketLink.id)
+        links = list(
+            db.scalars(
+                select(MarketLink).where(MarketLink.game_id == game_id).order_by(MarketLink.created_at, MarketLink.id)
+            )
         )
+        market_ids = {link.market_id for link in links}
+        markets = objects_by_id(db, PolyMarket, market_ids)
+        events = objects_by_id(db, PolyEvent, {m.poly_event_id for m in markets.values()})
+        outcomes = rows_by_attr(
+            db, MarketOutcome, 'market_id', market_ids, order_by=MarketOutcome.outcome_index
+        )
+        prefetched = {'markets': markets, 'events': events, 'outcomes': outcomes}
         return ok(
             request,
             {
-                'items': [link_data(db, x) for x in links],
+                'items': [link_data(db, x, prefetched=prefetched) for x in links],
                 'refresh': {
                     'status': refresh.status,
                     'started_at': refresh.started_at.isoformat(),

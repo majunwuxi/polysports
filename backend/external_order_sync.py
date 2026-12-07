@@ -148,10 +148,7 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
             continue
         ident = wallet_id(wallet.wallet_address)
         address = wallet.wallet_address.lower()
-        with Session(engine) as db, db.begin():
-            acquired = db.scalar(text('SELECT pg_try_advisory_xact_lock(hashtext(:key))'), {'key': 'external-orders:' + str(ident)})
-            if not acquired:
-                continue
+        with Session(engine) as db:
             now = db_now(db)
             previous = db.execute(
                 text('SELECT attempted_at, succeeded_at FROM external_order_sync WHERE wallet_id=:wallet'), {'wallet': ident}
@@ -159,38 +156,68 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
             if previous and previous.attempted_at > now - timedelta(minutes=1):
                 continue
             start = now - timedelta(hours=1 if previous and previous.succeeded_at else 8)
-            tracked = db.scalars(select(TradeIntent.external_order_id).where(
-                TradeIntent.wallet_id == ident, TradeIntent.external_asset_id.is_not(None),
-                TradeIntent.state.in_(('pending', 'partially_filled', 'unknown')),
-            )).all()
-            tracked_set = {str(x).lower() for x in tracked if x}
-            counts = Counter()
-            error = None
-            try:
-                with gateway_cls(settings, wallet) as gateway:
-                    orders = discover_open(gateway, start, now, counts)
-                    try:
-                        discover_history(gateway, address, start, now, tracked_set, orders, counts)
-                    except RequestRejectedError as exc:
-                        if not 500 <= exc.status < 600:
-                            raise
-                        error = 'history_unavailable'
-                        log.warning('external_order_history_unavailable wallet_id=%s status=%s', ident, exc.status)
-                with db.begin_nested():
-                    for order in orders.values():
-                        if start <= order.created_at <= now or str(order.id).lower() in tracked_set:
-                            counts[persist(db, ident, address, order, now)] += 1
-                        else:
-                            counts['outside_window'] += 1
-            except Exception:
-                log.exception('external_order_sync_failed wallet_id=%s', ident)
-                error = 'sync_failed'
-            db.execute(text("""
-                INSERT INTO external_order_sync (wallet_id, attempted_at, succeeded_at, error)
-                VALUES (:wallet, :now, :success, :error)
-                ON CONFLICT (wallet_id) DO UPDATE SET attempted_at=excluded.attempted_at,
-                    succeeded_at=coalesce(excluded.succeeded_at, external_order_sync.succeeded_at),
-                    error=excluded.error
-            """), {'wallet': ident, 'now': now, 'success': None if error else now, 'error': error})
-        log.info('external_order_sync_summary wallet_id=%s window_start=%s result=%s counts=%s',
-                 ident, start.isoformat(), error or 'ok', dict(counts))
+            tracked = db.scalars(
+                select(TradeIntent.external_order_id).where(
+                    TradeIntent.wallet_id == ident,
+                    TradeIntent.external_asset_id.is_not(None),
+                    TradeIntent.state.in_(('pending', 'partially_filled', 'unknown')),
+                )
+            ).all()
+        tracked_set = {str(x).lower() for x in tracked if x}
+        counts = Counter()
+        error = None
+        orders = {}
+        try:
+            with gateway_cls(settings, wallet) as gateway:
+                orders = discover_open(gateway, start, now, counts)
+                try:
+                    discover_history(gateway, address, start, now, tracked_set, orders, counts)
+                except RequestRejectedError as exc:
+                    if not 500 <= exc.status < 600:
+                        raise
+                    error = 'history_unavailable'
+                    log.warning('external_order_history_unavailable wallet_id=%s status=%s', ident, exc.status)
+        except Exception:
+            log.exception('external_order_sync_failed wallet_id=%s', ident)
+            error = 'sync_failed'
+
+        with Session(engine) as db, db.begin():
+            acquired = db.scalar(
+                text('SELECT pg_try_advisory_xact_lock(hashtext(:key))'), {'key': 'external-orders:' + str(ident)}
+            )
+            if not acquired:
+                continue
+            write_now = db_now(db)
+            previous = db.execute(
+                text('SELECT attempted_at, succeeded_at FROM external_order_sync WHERE wallet_id=:wallet'), {'wallet': ident}
+            ).one_or_none()
+            if previous and previous.attempted_at > write_now - timedelta(minutes=1):
+                continue
+            if error != 'sync_failed':
+                try:
+                    with db.begin_nested():
+                        for order in orders.values():
+                            if start <= order.created_at <= now or str(order.id).lower() in tracked_set:
+                                counts[persist(db, ident, address, order, write_now)] += 1
+                            else:
+                                counts['outside_window'] += 1
+                except Exception:
+                    log.exception('external_order_sync_persist_failed wallet_id=%s', ident)
+                    error = 'sync_failed'
+            db.execute(
+                text("""
+                    INSERT INTO external_order_sync (wallet_id, attempted_at, succeeded_at, error)
+                    VALUES (:wallet, :now, :success, :error)
+                    ON CONFLICT (wallet_id) DO UPDATE SET attempted_at=excluded.attempted_at,
+                        succeeded_at=coalesce(excluded.succeeded_at, external_order_sync.succeeded_at),
+                        error=excluded.error
+                """),
+                {'wallet': ident, 'now': write_now, 'success': None if error else write_now, 'error': error},
+            )
+        log.info(
+            'external_order_sync_summary wallet_id=%s window_start=%s result=%s counts=%s',
+            ident,
+            start.isoformat(),
+            error or 'ok',
+            dict(counts),
+        )

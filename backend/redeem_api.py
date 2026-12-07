@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import auth
-from .redeem import eligibility, redeem_combo, redeem_single
+from .redeem import eligibility, reconcile_redemption, redeem_combo, redeem_single
 from .trading_gateway import TradingError
 
 router = APIRouter(prefix='/api/v1')
@@ -82,3 +82,20 @@ def redeem_combo_rfq(
     request: Request, combo_id: uuid.UUID, idempotency_key: str = Header(..., alias='Idempotency-Key')
 ):
     return _execute(request, 'combo', combo_id, idempotency_key)
+
+
+@router.post('/redemptions/{redemption_id}/reconcile')
+def reconcile_redeem_request(request: Request, redemption_id: uuid.UUID):
+    actor_id = request.state.admin_session['admin_id']
+    correlation_id = uuid.UUID(request.state.request_id)
+    data = reconcile_redemption(
+        request.app.state.engine,
+        request.app.state.settings,
+        redemption_id,
+        stale_minutes=5,
+        actor_id=actor_id,
+        correlation_id=correlation_id,
+    )
+    if data is None:
+        return auth.error(request, 404, 'NOT_FOUND', '赎回记录不存在')
+    return ok(request, data)

@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
 from polymarket import BuilderApiKey, RelayerApiKey, RequestRejectedError, UserInputError
 from web3 import Web3
+from web3.exceptions import TransactionNotFound
 
 from .trading_gateway import Gateway, TradingError
+
+ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+COLLATERAL_TOKENS = frozenset(
+    {
+        '0x2791bca1f2de4661ed88a30c99a7a9449aa84174',
+        '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359',
+        '0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb',
+    }
+)
 
 POSITION_MANAGER = '0x006F54F7f9A22e0000CC2AB60031000000ae9fEF'
 CTF = '0x4D97DCd97eC945f40cF65F87097ACe5EA0476045'
@@ -106,3 +117,64 @@ class RedeemGateway(Gateway):
         if not re.fullmatch(r'0x[0-9a-fA-F]{64}', tx_hash):
             raise RedeemUnknown(offered_hash, offered_id)
         return tx_hash.lower(), str(transaction_id) if transaction_id is not None else None
+
+
+def _hex_str(value) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        return '0x' + value.hex().lower()
+    if hasattr(value, 'hex'):
+        text = value.hex()
+        return (text if text.startswith('0x') else '0x' + text).lower()
+    text = str(value).lower()
+    return text if text.startswith('0x') else '0x' + text
+
+
+def parse_receipt_collateral_payout(receipt, wallet_address: str) -> Decimal | None:
+    """从交易回执的 ERC-20 Transfer 日志中累加转入目标钱包的抵押品（6 位精度）金额。"""
+    if not receipt or not wallet_address:
+        return None
+    logs = receipt.get('logs') if isinstance(receipt, dict) else getattr(receipt, 'logs', None)
+    if not logs:
+        return None
+    expected_to = wallet_address.lower().removeprefix('0x').rjust(64, '0')
+    total_raw = 0
+    for entry in logs:
+        address = entry.get('address') if isinstance(entry, dict) else getattr(entry, 'address', None)
+        topics = entry.get('topics') if isinstance(entry, dict) else getattr(entry, 'topics', None)
+        data = entry.get('data') if isinstance(entry, dict) else getattr(entry, 'data', None)
+        if not address or str(address).lower() not in COLLATERAL_TOKENS:
+            continue
+        if not topics or len(topics) < 3:
+            continue
+        if _hex_str(topics[0]) != ERC20_TRANSFER_TOPIC:
+            continue
+        to_topic = _hex_str(topics[2]).removeprefix('0x').rjust(64, '0')
+        if to_topic != expected_to:
+            continue
+        if isinstance(data, int):
+            total_raw += data
+        elif data not in (None, '', '0x'):
+            total_raw += int(_hex_str(data), 16)
+    return Decimal(total_raw) / Decimal(1_000_000) if total_raw > 0 else None
+
+
+def inspect_redeem_receipt(settings, tx_hash: str, wallet_address: str) -> dict:
+    """只读核查 Polygon 链上交易回执状态及转入钱包的抵押品金额。"""
+    rpc_url = getattr(settings, 'polygon_rpc_url', None)
+    if not rpc_url or not tx_hash or not re.fullmatch(r'0x[0-9a-fA-F]{64}', tx_hash):
+        return {'state': 'unavailable', 'payout': None}
+    try:
+        web3 = Web3(Web3.HTTPProvider(rpc_url.get_secret_value(), request_kwargs={'timeout': 10}))
+        receipt = web3.eth.get_transaction_receipt(tx_hash)
+    except TransactionNotFound:
+        return {'state': 'pending', 'payout': None}
+    except Exception:
+        return {'state': 'unavailable', 'payout': None}
+    if receipt is None:
+        return {'state': 'pending', 'payout': None}
+    status = receipt.get('status') if isinstance(receipt, dict) else getattr(receipt, 'status', None)
+    if status == 0:
+        return {'state': 'reverted', 'payout': None}
+    if status == 1:
+        return {'state': 'confirmed', 'payout': parse_receipt_collateral_payout(receipt, wallet_address)}
+    return {'state': 'pending', 'payout': None}

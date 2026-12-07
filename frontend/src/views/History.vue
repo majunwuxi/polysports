@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import {onActivated,onMounted,ref} from 'vue'
-import {useRouter} from 'vue-router'
-import {session,logout,clearSession,ApiError} from '../auth'
+import { useSignOut } from '../composables/useSignOut'
+import {session} from '../auth'
+import AppSidebar from '../components/AppSidebar.vue'
+import AppTopbar from '../components/AppTopbar.vue'
 import {api} from '../api'
 import {formatDateTimeSeconds} from '../utils/format'
 const applied=ref<{games:string,trades:string,ou45:string}|null>(null)
-const router=useRouter(),menuOpen=ref(false),sport=ref(''),start=ref(''),end=ref(''),wallet=ref(''),kind=ref(''),gameStatus=ref(''),tradeState=ref(''),slotHour=ref(''),wallets=ref<any[]>([]),games=ref<any[]>([]),trades=ref<any[]>([]),ou45=ref<any[]>([]),statistics=ref<any>(null),gameCursor=ref<string|null>(null),tradeCursor=ref<string|null>(null),ou45Cursor=ref<string|null>(null),message=ref(''),loading=ref(false),loaded=ref(false)
+const menuOpen=ref(false),sport=ref(''),start=ref(''),end=ref(''),wallet=ref(''),kind=ref(''),gameStatus=ref(''),tradeState=ref(''),slotHour=ref(''),wallets=ref<any[]>([]),games=ref<any[]>([]),trades=ref<any[]>([]),ou45=ref<any[]>([]),statistics=ref<any>(null),gameCursor=ref<string|null>(null),tradeCursor=ref<string|null>(null),ou45Cursor=ref<string|null>(null),message=ref(''),loading=ref(false),loaded=ref(false)
 const pct=(value:string|null|undefined)=>value==null?'未知':(Number(value)*100).toFixed(1)+'%'
 function params(target:'games'|'trades'|'statistics'|'ou45'){const p=new URLSearchParams();if(target!=='ou45'&&sport.value)p.set('sport',sport.value);if(start.value)p.set('from',new Date(start.value+'T00:00:00+08:00').toISOString());if(end.value)p.set('to',new Date(end.value+'T00:00:00+08:00').toISOString());if(target==='ou45'){if(slotHour.value)p.set('slot_hour',slotHour.value);return p}if(target!=='trades'&&gameStatus.value)p.set('status',gameStatus.value);if(target!=='games'){if(wallet.value)p.set('wallet_id',wallet.value);if(kind.value)p.set('kind',kind.value);if(tradeState.value)p.set('state',tradeState.value)}return p}
 let historyLoadRevision=0
@@ -13,12 +15,122 @@ const moreBusy=ref(false)
 async function load(){const revision=++historyLoadRevision;loading.value=true;message.value='';try{const snapshot={games:params('games').toString(),trades:params('trades').toString(),ou45:params('ou45').toString()};const [g,t,s,o]=await Promise.all([api('/history/games?'+snapshot.games),api('/history/trades?'+snapshot.trades),api('/statistics?'+params('statistics')),api('/history/ou45-snapshots?'+snapshot.ou45).catch(()=>({items:[],next_cursor:null}))]);if(revision!==historyLoadRevision)return;applied.value=snapshot;games.value=g.items;trades.value=t.items;ou45.value=o.items||[];gameCursor.value=g.next_cursor;tradeCursor.value=t.next_cursor;ou45Cursor.value=o.next_cursor||null;statistics.value=s;loaded.value=true}catch(e){if(revision===historyLoadRevision)message.value=e instanceof Error?e.message:'历史数据加载失败。'}finally{if(revision===historyLoadRevision)loading.value=false}}
 async function more(target:'games'|'trades'|'ou45'){if(moreBusy.value)return;const revision=historyLoadRevision;const p=new URLSearchParams(applied.value?.[target]||''),cursor=target==='games'?gameCursor.value:target==='trades'?tradeCursor.value:ou45Cursor.value;if(!cursor)return;p.set('cursor',cursor);const path=target==='ou45'?'/history/ou45-snapshots?':'/history/'+target+'?';moreBusy.value=true;try{const data=await api(path+p);if(revision!==historyLoadRevision)return;if(target==='games'){games.value.push(...data.items);gameCursor.value=data.next_cursor}else if(target==='trades'){trades.value.push(...data.items);tradeCursor.value=data.next_cursor}else{ou45.value.push(...data.items);ou45Cursor.value=data.next_cursor}}catch{if(revision===historyLoadRevision)message.value='加载更多失败，请重试。'}finally{moreBusy.value=false}}
 async function download(target:'games'|'trades'|'ou45-snapshots',format:'csv'|'xlsx'){try{const queryKey=target==='ou45-snapshots'?'ou45':target;const response=await fetch('/api/v1/exports/'+target+'.'+format+'?'+(applied.value?.[queryKey]||''),{credentials:'same-origin',cache:'no-store'});if(!response.ok)throw new Error('导出失败，请检查筛选或登录状态。');const blob=await response.blob();const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='polysports-'+target+'.'+format;link.click();URL.revokeObjectURL(link.href)}catch(e){message.value=e instanceof Error?e.message:'导出失败。'}}
-async function signOut(){try{await logout();await router.replace('/login')}catch(e){if(e instanceof ApiError&&e.status===401){clearSession();await router.replace('/login')}else message.value='退出请求未确认，请重试。'}}
+const signOut = useSignOut(message)
 onMounted(async()=>{try{wallets.value=(await api('/wallets')).items}catch{message.value='钱包列表不可用。'}await load()})
 let activated=false
 onActivated(()=>{if(!activated){activated=true;return}void load()})
 </script>
-<template><div class="app-layout"><header class="mobile-header"><div class="brand">PolySports</div><button class="menu-button" :aria-expanded="menuOpen" aria-controls="primary-nav" @click="menuOpen=!menuOpen">菜单</button></header><aside id="primary-nav" class="sidebar" :class="{open:menuOpen}"><div class="brand sidebar-brand">PolySports</div><nav aria-label="主导航"><RouterLink to="/">总览</RouterLink><RouterLink to="/sports/football">足球赛事</RouterLink><RouterLink to="/sports/nba">NBA 赛事</RouterLink><RouterLink to="/combos">组合交易</RouterLink><RouterLink to="/orders">交易记录</RouterLink><RouterLink to="/pnl-calendar">每日盈亏</RouterLink><RouterLink to="/history">历史与导出</RouterLink><RouterLink to="/wallets">钱包状态</RouterLink><RouterLink to="/system">系统管理</RouterLink></nav></aside><main class="workspace history-page"><div class="workspace-top"><span>工作台 / 历史与导出</span><div class="account"><span>{{session.username}}</span><button class="text-button" @click="signOut">退出</button></div></div><header class="history-heading"><h1>历史与导出</h1><p>按 UTC+8 日期筛选；结束日期不含当天。导出包含最近一次应用筛选后的全部记录。</p></header><section class="welcome-card"><h2>筛选条件</h2><form @submit.prevent="load"><label>运动 <select v-model="sport"><option value="">全部</option><option value="football">足球</option><option value="nba">NBA</option></select></label><label>开始日期 <input v-model="start" type="date"></label><label>结束日期（不含） <input v-model="end" type="date"></label><label>赛事状态 <input v-model="gameStatus" placeholder="全部"></label><label>钱包 <select v-model="wallet"><option value="">全部</option><option v-for="w in wallets" :key="w.id" :value="w.id">{{w.label}}</option></select></label><label>交易类型 <select v-model="kind"><option value="">全部</option><option value="single">单场</option><option value="combo">组合</option></select></label><label>交易状态 <input v-model="tradeState" placeholder="全部"></label><label>O/U 4.5 快照时段 <select v-model="slotHour"><option value="">全部（19/20/21点）</option><option value="19">19:00 UTC+8</option><option value="20">20:00 UTC+8</option><option value="21">21:00 UTC+8</option></select></label><button class="text-button" :disabled="loading">应用筛选</button></form></section><p role="status" class="form-message">{{message}}</p><p v-if="loading">正在加载历史记录…</p><section v-if="statistics" class="welcome-card"><h2>统计</h2><dl><div><dt>赛事</dt><dd>{{statistics.games_total}}</dd></div><div><dt>完赛</dt><dd>{{statistics.finished_total}}</dd></div><div><dt>交易意图</dt><dd>{{statistics.trade_count}}</dd></div><div><dt>已确认单场成交记录</dt><dd>{{statistics.confirmed_fill_count}}</dd></div><div><dt>已确认组合</dt><dd>{{statistics.confirmed_combo_count}}</dd></div><div><dt>已实现收益</dt><dd>{{statistics.realized_pnl ?? '未知'}}</dd></div></dl><p>{{statistics.scope}}</p></section><div class="history-records"><section class="welcome-card"><h2>历史赛事</h2><button class="text-button" @click="download('games','csv')">导出赛事 CSV</button><button class="text-button" @click="download('games','xlsx')">导出赛事 Excel</button><p v-if="loaded && !games.length">没有符合条件的赛事。</p><article v-for="game in games" :key="game.id" class="market-card"><p>{{game.home_team.name_zh || game.home_team.source_name}} 对 {{game.away_team.name_zh || game.away_team.source_name}} · {{game.status}}</p><p>{{formatDateTimeSeconds(game.starts_at)}} UTC+8 · {{game.home_score ?? '未知'}} : {{game.away_score ?? '未知'}}</p></article><button v-if="gameCursor" class="text-button" @click="more('games')">加载更多赛事</button></section><section class="welcome-card"><h2>历史交易</h2><button class="text-button" @click="download('trades','csv')">导出交易 CSV</button><button class="text-button" @click="download('trades','xlsx')">导出交易 Excel</button><p v-if="loaded && !trades.length">没有符合条件的交易。</p><article v-for="trade in trades" :key="trade.kind+trade.id" class="market-card"><p>{{trade.kind==='single'?'单场':'组合'}} · {{trade.state}} · {{trade.side || trade.direction}}</p><p>创建：{{formatDateTimeSeconds(trade.created_at)}} UTC+8 · 已实现收益：未知</p><RouterLink :to="trade.kind==='single'?'/orders':'/combos'">查看交易记录</RouterLink></article><button v-if="tradeCursor" class="text-button" @click="more('trades')">加载更多交易</button></section><section class="welcome-card"><h2>足球 O/U 4.5 价格快照（19:00 / 20:00 / 21:00）</h2><p>每日北京时间 19:00、20:00、21:00 自动记录符合条件的足球赛事【全场总进球大小】O/U 4.5 价格。</p><button class="text-button" @click="download('ou45-snapshots','csv')">导出 O/U 4.5 CSV</button><button class="text-button" @click="download('ou45-snapshots','xlsx')">导出 O/U 4.5 Excel</button><p v-if="loaded && !ou45.length">暂无 O/U 4.5 价格快照记录。</p><article v-for="row in ou45" :key="row.id" class="market-card"><p>{{row.snapshot_date}} {{String(row.slot_hour).padStart(2,'0')}}:00 UTC+8 · {{row.league || '足球'}} · {{row.home}} 对 {{row.away}}</p><p v-if="row.status==='recorded'">O/U 4.5：Over {{pct(row.over_price)}} · Under {{pct(row.under_price)}} · {{row.accepting_orders ? '接收订单' : '暂不接单'}}</p><p v-else-if="row.status==='market_missing'">该场比赛当时未开出 O/U 4.5 市场</p><p v-else>抓取失败（{{row.error_code || 'source_error'}}）</p><p>采集时间：{{formatDateTimeSeconds(row.captured_at)}} UTC+8<template v-if="row.starts_at"> · 开赛：{{formatDateTimeSeconds(row.starts_at)}} UTC+8</template></p></article><button v-if="ou45Cursor" class="text-button" @click="more('ou45')">加载更多快照</button></section></div></main></div></template>
+<template>
+  <div class="app-layout">
+    <AppSidebar :open="menuOpen" @toggle="menuOpen = !menuOpen" />
+    <main class="workspace history-page">
+      <AppTopbar breadcrumb="工作台 / 历史与导出" :username="session.username" @sign-out="signOut" />
+      <header class="history-heading">
+        <h1>历史与导出</h1>
+        <p>按 UTC+8 日期筛选；结束日期不含当天。导出包含最近一次应用筛选后的全部记录。</p>
+      </header>
+      <section class="welcome-card">
+        <h2>筛选条件</h2>
+        <form @submit.prevent="load">
+          <label>
+            运动
+            <select v-model="sport">
+              <option value="">全部</option>
+              <option value="football">足球</option>
+              <option value="nba">NBA</option>
+            </select>
+          </label>
+          <label>开始日期 <input v-model="start" type="date"></label>
+          <label>结束日期（不含） <input v-model="end" type="date"></label>
+          <label>赛事状态 <input v-model="gameStatus" placeholder="全部"></label>
+          <label>
+            钱包
+            <select v-model="wallet">
+              <option value="">全部</option>
+              <option v-for="w in wallets" :key="w.id" :value="w.id">{{ w.label }}</option>
+            </select>
+          </label>
+          <label>
+            交易类型
+            <select v-model="kind">
+              <option value="">全部</option>
+              <option value="single">单场</option>
+              <option value="combo">组合</option>
+            </select>
+          </label>
+          <label>交易状态 <input v-model="tradeState" placeholder="全部"></label>
+          <label>
+            O/U 4.5 快照时段
+            <select v-model="slotHour">
+              <option value="">全部（19/20/21点）</option>
+              <option value="19">19:00 UTC+8</option>
+              <option value="20">20:00 UTC+8</option>
+              <option value="21">21:00 UTC+8</option>
+            </select>
+          </label>
+          <button class="text-button" :disabled="loading">应用筛选</button>
+        </form>
+      </section>
+      <p role="status" class="form-message">{{ message }}</p>
+      <p v-if="loading">正在加载历史记录…</p>
+      <section v-if="statistics" class="welcome-card">
+        <h2>统计</h2>
+        <dl>
+          <div><dt>赛事</dt><dd>{{ statistics.games_total }}</dd></div>
+          <div><dt>完赛</dt><dd>{{ statistics.finished_total }}</dd></div>
+          <div><dt>交易意图</dt><dd>{{ statistics.trade_count }}</dd></div>
+          <div><dt>已确认单场成交记录</dt><dd>{{ statistics.confirmed_fill_count }}</dd></div>
+          <div><dt>已确认组合</dt><dd>{{ statistics.confirmed_combo_count }}</dd></div>
+          <div><dt>已实现收益</dt><dd>{{ statistics.realized_pnl ?? '未知' }}</dd></div>
+        </dl>
+        <p>{{ statistics.scope }}</p>
+      </section>
+      <div class="history-records">
+        <section class="welcome-card">
+          <h2>历史赛事</h2>
+          <button class="text-button" @click="download('games', 'csv')">导出赛事 CSV</button>
+          <button class="text-button" @click="download('games', 'xlsx')">导出赛事 Excel</button>
+          <p v-if="loaded && !games.length">没有符合条件的赛事。</p>
+          <article v-for="game in games" :key="game.id" class="market-card">
+            <p>{{ game.home_team.name_zh || game.home_team.source_name }} 对 {{ game.away_team.name_zh || game.away_team.source_name }} · {{ game.status }}</p>
+            <p>{{ formatDateTimeSeconds(game.starts_at) }} UTC+8 · {{ game.home_score ?? '未知' }} : {{ game.away_score ?? '未知' }}</p>
+          </article>
+          <button v-if="gameCursor" class="text-button" @click="more('games')">加载更多赛事</button>
+        </section>
+        <section class="welcome-card">
+          <h2>历史交易</h2>
+          <button class="text-button" @click="download('trades', 'csv')">导出交易 CSV</button>
+          <button class="text-button" @click="download('trades', 'xlsx')">导出交易 Excel</button>
+          <p v-if="loaded && !trades.length">没有符合条件的交易。</p>
+          <article v-for="trade in trades" :key="trade.kind + trade.id" class="market-card">
+            <p>{{ trade.kind === 'single' ? '单场' : '组合' }} · {{ trade.state }} · {{ trade.side || trade.direction }}</p>
+            <p>创建：{{ formatDateTimeSeconds(trade.created_at) }} UTC+8 · 已实现收益：未知</p>
+            <RouterLink :to="trade.kind === 'single' ? '/orders' : '/combos'">查看交易记录</RouterLink>
+          </article>
+          <button v-if="tradeCursor" class="text-button" @click="more('trades')">加载更多交易</button>
+        </section>
+        <section class="welcome-card">
+          <h2>足球 O/U 4.5 价格快照（19:00 / 20:00 / 21:00）</h2>
+          <p>每日北京时间 19:00、20:00、21:00 自动记录符合条件的足球赛事【全场总进球大小】O/U 4.5 价格。</p>
+          <button class="text-button" @click="download('ou45-snapshots', 'csv')">导出 O/U 4.5 CSV</button>
+          <button class="text-button" @click="download('ou45-snapshots', 'xlsx')">导出 O/U 4.5 Excel</button>
+          <p v-if="loaded && !ou45.length">暂无 O/U 4.5 价格快照记录。</p>
+          <article v-for="row in ou45" :key="row.id" class="market-card">
+            <p>{{ row.snapshot_date }} {{ String(row.slot_hour).padStart(2, '0') }}:00 UTC+8 · {{ row.league || '足球' }} · {{ row.home }} 对 {{ row.away }}</p>
+            <p v-if="row.status === 'recorded'">O/U 4.5：Over {{ pct(row.over_price) }} · Under {{ pct(row.under_price) }} · {{ row.accepting_orders ? '接收订单' : '暂不接单' }}</p>
+            <p v-else-if="row.status === 'market_missing'">该场比赛当时未开出 O/U 4.5 市场</p>
+            <p v-else>抓取失败（{{ row.error_code || 'source_error' }}）</p>
+            <p>
+              采集时间：{{ formatDateTimeSeconds(row.captured_at) }} UTC+8
+              <template v-if="row.starts_at"> · 开赛：{{ formatDateTimeSeconds(row.starts_at) }} UTC+8</template>
+            </p>
+          </article>
+          <button v-if="ou45Cursor" class="text-button" @click="more('ou45')">加载更多快照</button>
+        </section>
+      </div>
+    </main>
+  </div>
+</template>
 
 <style scoped>
 .history-page { min-width: 0; color: #193e37; }

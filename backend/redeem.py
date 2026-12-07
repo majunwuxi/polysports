@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation, localcontext
 
 import httpx
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from .config import Settings
 from .models import AuditEvent, ComboRFQ, MarketLink, MarketOutcome, PolyMarket, RedeemRequest, TradeIntent
-from .redeem_gateway import RedeemGateway, RedeemUnknown
+from .redeem_gateway import RedeemGateway, RedeemUnknown, inspect_redeem_receipt
 from .scheduler import db_now
 from .trading import canonical, wallet_for
 from .trading_gateway import TradingError
@@ -605,13 +606,32 @@ def _execute(engine, settings, target, request_id, actor_id, correlation_id, gat
             return data, 202
         after = _wallet_balance(gateway)
 
-    payout = None
-    if before is not None and after is not None:
+    tx_hash, transaction_id = _transaction_evidence(tx_hash, transaction_id)
+    receipt_info = (
+        inspect_redeem_receipt(settings, tx_hash, target['wallet_address'])
+        if tx_hash and getattr(settings, 'polygon_rpc_url', None)
+        else {'state': 'unavailable', 'payout': None}
+    )
+    if receipt_info['state'] == 'reverted':
+        data = _finish(
+            engine,
+            redemption_id,
+            'rejected',
+            code='redeem_reverted',
+            tx_hash=tx_hash,
+            transaction_id=transaction_id,
+            collateral_before=before,
+            collateral_balance=after,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+        )
+        return data, 409
+    payout = receipt_info['payout']
+    if payout is None and before is not None and after is not None:
         with localcontext() as context:
             context.prec = 80
             difference = after - before
         payout = difference if difference > 0 else None
-    tx_hash, transaction_id = _transaction_evidence(tx_hash, transaction_id)
     data = _finish(
         engine,
         redemption_id,
@@ -625,6 +645,127 @@ def _execute(engine, settings, target, request_id, actor_id, correlation_id, gat
         correlation_id=correlation_id,
     )
     return data, 201
+
+
+def reconcile_redemption(
+    engine,
+    settings,
+    row_id,
+    client=None,
+    *,
+    stale_minutes: int = 15,
+    actor_id=None,
+    correlation_id=None,
+):
+    """只读核对停留在 submitting/unknown 的赎回请求并自动恢复或解除阻塞。"""
+    row_uuid = row_id if isinstance(row_id, uuid.UUID) else uuid.UUID(str(row_id))
+    with Session(engine) as db:
+        row = db.get(RedeemRequest, row_uuid)
+        if row is None:
+            return None
+        if row.state not in ('submitting', 'unknown'):
+            return _redeem_data(row)
+        now = db_now(db)
+        snapshot = {
+            'wallet_address': row.wallet_address,
+            'target_type': row.target_type,
+            'condition_id': row.condition_id,
+            'outcome_index': row.outcome_index,
+            'position_id': row.position_id,
+            'tx_hash': row.tx_hash,
+            'transaction_id': row.transaction_id,
+            'collateral_before': row.collateral_before,
+            'age': now - row.updated_at if row.updated_at else timedelta(0),
+        }
+
+    tx_hash = snapshot['tx_hash']
+    if tx_hash and getattr(settings, 'polygon_rpc_url', None):
+        info = inspect_redeem_receipt(settings, tx_hash, snapshot['wallet_address'])
+        if info['state'] == 'confirmed':
+            return _finish(
+                engine,
+                str(row_uuid),
+                'confirmed',
+                tx_hash=tx_hash,
+                transaction_id=snapshot['transaction_id'],
+                payout=info['payout'],
+                collateral_before=snapshot['collateral_before'],
+                actor_id=actor_id,
+                correlation_id=correlation_id,
+            )
+        if info['state'] == 'reverted':
+            return _finish(
+                engine,
+                str(row_uuid),
+                'rejected',
+                code='redeem_reverted',
+                tx_hash=tx_hash,
+                transaction_id=snapshot['transaction_id'],
+                collateral_before=snapshot['collateral_before'],
+                actor_id=actor_id,
+                correlation_id=correlation_id,
+            )
+
+    if snapshot['age'] >= timedelta(minutes=stale_minutes):
+        still_redeemable = False
+        owned = client is None
+        http = client or httpx.Client(timeout=10)
+        try:
+            if snapshot['target_type'] == 'single' and snapshot['condition_id']:
+                positions = fetch_redeemable_single_positions(
+                    http, snapshot['wallet_address'], [snapshot['condition_id']]
+                )
+                still_redeemable = any(
+                    pos.get('outcome_index') == snapshot['outcome_index'] for pos in positions.values()
+                )
+            elif snapshot['target_type'] == 'combo' and snapshot['position_id']:
+                positions = fetch_redeemable_combo_positions(http, snapshot['wallet_address'])
+                still_redeemable = snapshot['position_id'] in positions
+        except TradingError:
+            still_redeemable = False
+        finally:
+            if owned:
+                http.close()
+        if still_redeemable:
+            return _finish(
+                engine,
+                str(row_uuid),
+                'rejected',
+                code='redeem_expired_retryable',
+                tx_hash=tx_hash,
+                transaction_id=snapshot['transaction_id'],
+                collateral_before=snapshot['collateral_before'],
+                actor_id=actor_id,
+                correlation_id=correlation_id,
+            )
+
+    with Session(engine) as db:
+        row = db.get(RedeemRequest, row_uuid)
+        return _redeem_data(row) if row is not None else None
+
+
+def reconcile_stuck_redemptions(engine, settings, client=None, *, stale_minutes: int = 15, limit: int = 20):
+    with Session(engine) as db:
+        now = db_now(db)
+        ids = list(
+            db.scalars(
+                select(RedeemRequest.id)
+                .where(
+                    RedeemRequest.state.in_(('submitting', 'unknown')),
+                    RedeemRequest.updated_at <= now - timedelta(minutes=2),
+                )
+                .order_by(RedeemRequest.updated_at)
+                .limit(limit)
+            )
+        )
+    counts = {'scanned': len(ids), 'confirmed': 0, 'rejected': 0}
+    for ident in ids:
+        data = reconcile_redemption(engine, settings, ident, client=client, stale_minutes=stale_minutes)
+        if data and data.get('state') == 'confirmed':
+            counts['confirmed'] += 1
+        elif data and data.get('state') == 'rejected':
+            counts['rejected'] += 1
+    return counts
 
 
 def redeem_single(engine, settings, intent_id, request_id, actor_id, correlation_id=None, gateway_cls=None):

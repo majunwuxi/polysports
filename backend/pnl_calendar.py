@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from .combo_api import combo_data, combo_prefetch
 from .models import ComboRFQ, TradeFill, TradeIntent
 from .order_resolution import judge_score_detail
-from .pnl import confirmed_cost, single_pnl
+from .pnl import combo_pnl, confirmed_cost, single_pnl
 from .combo_resolution import summarize_combo
 from .wallet_combo_activity import WALLET_ONLY_FILL, wallet_leg_scores
 from .prefetch import rows_by_attr
@@ -98,7 +98,7 @@ def _sport_of_combo(data) -> str | None:
     return next(iter(sports)) if len(sports) == 1 else 'mixed'
 
 
-def single_item(intent, related, fills) -> dict | None:
+def single_item(intent, related, fills, *, closed_shares=None, close_proceeds=None) -> dict | None:
     """一笔单场订单的日历条目；无法确定运动或订单时返回 None。"""
     game = related.get('game')
     imported = bool(getattr(intent, 'external_asset_id', None))
@@ -142,6 +142,8 @@ def single_item(intent, related, fills) -> dict | None:
         result_won=won,
         fills=payload,
         score_verified=verified,
+        closed_shares=closed_shares,
+        close_proceeds=close_proceeds,
     )
     settled = _settled(pnl)
     # 赛果已核实、但盘口口径无法按比分严格推断时，single_pnl 停在 pending。
@@ -183,12 +185,24 @@ def single_item(intent, related, fills) -> dict | None:
     }
 
 
-def combo_item(row, data, *, expected_legs: int) -> dict | None:
+def combo_item(row, data, *, expected_legs: int, closed_shares=None, close_proceeds=None) -> dict | None:
     """一笔组合（过关票）的日历条目；跨运动组合归入 mixed，不重复计入足球或篮球。"""
     sport = _sport_of_combo(data)
     if sport is None:
         return None
-    pnl = data.get('pnl') or {}
+    pnl = (
+        combo_pnl(
+            direction=row.direction,
+            by_score=data.get('by_score'),
+            quantity=row.quantity,
+            quote=data.get('quote'),
+            fill=data.get('fill'),
+            closed_shares=closed_shares,
+            close_proceeds=close_proceeds,
+        )
+        if closed_shares and close_proceeds is not None
+        else (data.get('pnl') or {})
+    )
     settled = _settled(pnl)
     # 各腿赛果已核实但汇总口径仍无法确认胜负时，同单场一样视为已结算、盈亏待核实。
     legs = data.get('legs') or []
@@ -246,8 +260,39 @@ def collect_items(db: Session, start: datetime, end: datetime) -> list[dict]:
     if intents:
         related = prefetch_intents(db, intents)
         fills = rows_by_attr(db, TradeFill, 'intent_id', [intent.id for intent in intents])
+        close_children = list(
+            db.scalars(
+                select(TradeIntent).where(
+                    TradeIntent.parent_trade_id.in_([intent.id for intent in intents]),
+                    TradeIntent.side == 'SELL',
+                    TradeIntent.matched_size > 0,
+                    TradeIntent.state.in_(('filled', 'partially_filled', 'cancelled')),
+                )
+            )
+        )
+        close_fills = (
+            rows_by_attr(db, TradeFill, 'intent_id', [child.id for child in close_children]) if close_children else {}
+        )
+        single_closes: dict = {}
+        for child in close_children:
+            c_fills = [
+                {'size': fill.size, 'price': fill.price, 'status': fill.status}
+                for fill in close_fills.get(child.id, [])
+            ]
+            proceeds = confirmed_cost(c_fills, child.matched_size)
+            if proceeds is None:
+                proceeds = child.matched_size * child.limit_price
+            prev_shares, prev_proceeds = single_closes.get(child.parent_trade_id, (Decimal(0), Decimal(0)))
+            single_closes[child.parent_trade_id] = (prev_shares + child.matched_size, prev_proceeds + proceeds)
         for intent in intents:
-            item = single_item(intent, related.get(intent.id) or {}, fills.get(intent.id, []))
+            closed_shares, close_proceeds = single_closes.get(intent.id, (None, None))
+            item = single_item(
+                intent,
+                related.get(intent.id) or {},
+                fills.get(intent.id, []),
+                closed_shares=closed_shares,
+                close_proceeds=close_proceeds,
+            )
             if item is not None:
                 item['day'] = calendar_day(intent.created_at)
                 items.append(item)
@@ -264,10 +309,33 @@ def collect_items(db: Session, start: datetime, end: datetime) -> list[dict]:
     )
     if combos:
         prefetch = combo_prefetch(db, combos)
+        combo_close_rows = list(
+            db.scalars(
+                select(ComboRFQ).where(
+                    ComboRFQ.parent_combo_id.in_([row.id for row in combos]),
+                    ComboRFQ.direction == 'SELL',
+                    ComboRFQ.state == 'confirmed',
+                )
+            )
+        )
+        combo_closes: dict = {}
+        invalid_closes: set = set()
+        for child in combo_close_rows:
+            if child.quantity is None or child.quantity <= 0 or child.quote_receive is None or child.quote_receive < 0:
+                invalid_closes.add(child.parent_combo_id)
+                continue
+            prev_shares, prev_proceeds = combo_closes.get(child.parent_combo_id, (Decimal(0), Decimal(0)))
+            combo_closes[child.parent_combo_id] = (prev_shares + child.quantity, prev_proceeds + child.quote_receive)
         for row in combos:
+            closed_shares, close_proceeds = (
+                (None, None) if row.id in invalid_closes else combo_closes.get(row.id, (None, None))
+            )
             item = combo_item(
-                row, combo_data(db, row, prefetch=prefetch),
+                row,
+                combo_data(db, row, prefetch=prefetch),
                 expected_legs=len(prefetch['legs'].get(row.id, [])),
+                closed_shares=closed_shares,
+                close_proceeds=close_proceeds,
             )
             if item is not None:
                 item['day'] = calendar_day(row.created_at)

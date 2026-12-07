@@ -8,18 +8,22 @@ export interface BookSnapshotPatch {
   asks: BookLevel[]
 }
 
+export type BookWsState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
+
 const CLOB_WS_URL = 'wss://ws-subscriptions-clob.polymarket.com/ws/market'
 const THROTTLE_MS = 250
 const PING_MS = 15_000
+const MAX_RECONNECT_ATTEMPTS = 8
 
 /**
  * 订阅 Polymarket CLOB 公开盘口 WebSocket，并将高频推送节流后回调给下单页。
- * 若运行环境不支持 WebSocket 或连接断开，静默降级为手动刷新，不阻断下单操作。
+ * 断线时按指数退避自动重连；达到重连上限或环境不支持时降级为手动刷新。
  */
 export function subscribeClobBook(
   assetId: string,
   onUpdate: (patch: BookSnapshotPatch) => void,
   onDisconnect?: () => void,
+  onStateChange?: (state: BookWsState) => void,
 ): () => void {
   if (!assetId || typeof WebSocket === 'undefined') {
     return () => {}
@@ -28,8 +32,25 @@ export function subscribeClobBook(
   let ws: WebSocket | null = null
   let pingTimer: ReturnType<typeof setInterval> | null = null
   let flushTimer: ReturnType<typeof setTimeout> | null = null
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let reconnectAttempts = 0
   let pending: BookSnapshotPatch | null = null
   let lastEmit = 0
+
+  const clearTimers = () => {
+    if (pingTimer !== null) {
+      clearInterval(pingTimer)
+      pingTimer = null
+    }
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer)
+      flushTimer = null
+    }
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+  }
 
   const flush = () => {
     flushTimer = null
@@ -66,27 +87,55 @@ export function subscribeClobBook(
     return out
   }
 
-  try {
-    ws = new WebSocket(CLOB_WS_URL)
-    ws.onopen = () => {
-      if (closed || !ws) return
+  const scheduleReconnect = () => {
+    if (closed) return
+    if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      onStateChange?.('disconnected')
+      onDisconnect?.()
+      return
+    }
+    reconnectAttempts += 1
+    onStateChange?.('reconnecting')
+    const delay = Math.min(30_000, 1000 * 2 ** (reconnectAttempts - 1))
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      connect()
+    }, delay)
+  }
+
+  const connect = () => {
+    if (closed) return
+    onStateChange?.(reconnectAttempts === 0 ? 'connecting' : 'reconnecting')
+    let socket: WebSocket
+    try {
+      socket = new WebSocket(CLOB_WS_URL)
+    } catch {
+      scheduleReconnect()
+      return
+    }
+    ws = socket
+    socket.onopen = () => {
+      if (closed || ws !== socket) return
+      reconnectAttempts = 0
+      onStateChange?.('connected')
       try {
-        ws.send(JSON.stringify({ assets_ids: [assetId], type: 'market' }))
+        socket.send(JSON.stringify({ assets_ids: [assetId], type: 'market' }))
       } catch {
         return
       }
+      if (pingTimer !== null) clearInterval(pingTimer)
       pingTimer = setInterval(() => {
-        if (!closed && ws && ws.readyState === WebSocket.OPEN) {
+        if (!closed && ws === socket && socket.readyState === WebSocket.OPEN) {
           try {
-            ws.send('PING')
+            socket.send('PING')
           } catch {
             // 忽略单次心跳异常
           }
         }
       }, PING_MS)
     }
-    ws.onmessage = (event: MessageEvent) => {
-      if (closed || typeof event.data !== 'string' || event.data === 'PONG') return
+    socket.onmessage = (event: MessageEvent) => {
+      if (closed || ws !== socket || typeof event.data !== 'string' || event.data === 'PONG') return
       let parsed: unknown
       try {
         parsed = JSON.parse(event.data)
@@ -106,10 +155,11 @@ export function subscribeClobBook(
         }
       }
     }
-    ws.onerror = () => {
-      // 静默降级，不干扰用户下单
+    socket.onerror = () => {
+      // 交由 onclose 统一清理定时器并触发重连
     }
-    ws.onclose = () => {
+    socket.onclose = () => {
+      if (ws !== socket) return
       if (pingTimer !== null) {
         clearInterval(pingTimer)
         pingTimer = null
@@ -119,31 +169,23 @@ export function subscribeClobBook(
         flushTimer = null
       }
       ws = null
-      if (!closed) {
-        onDisconnect?.()
-      }
+      scheduleReconnect()
     }
-  } catch {
-    return () => {}
   }
+
+  connect()
 
   return () => {
     closed = true
-    if (pingTimer !== null) {
-      clearInterval(pingTimer)
-      pingTimer = null
-    }
-    if (flushTimer !== null) {
-      clearTimeout(flushTimer)
-      flushTimer = null
-    }
+    clearTimers()
     if (ws) {
+      const current = ws
+      ws = null
       try {
-        ws.close()
+        current.close()
       } catch {
         // 忽略关闭异常
       }
-      ws = null
     }
   }
 }

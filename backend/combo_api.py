@@ -712,42 +712,60 @@ def combo_resolution(request: Request, ident: uuid.UUID):
             return auth.error(request, 404, 'NOT_FOUND', '组合询价不存在')
         meta = {'id': str(row.id), 'direction': row.direction, 'state': row.state}
         legs = list(db.scalars(select(ComboLeg).where(ComboLeg.rfq_id == ident).order_by(ComboLeg.id)))
+        game_ids = {leg.game_id for leg in legs}
+        link_ids = {leg.market_link_id for leg in legs}
+        outcome_ids = {leg.outcome_id for leg in legs}
+        games = objects_by_id(db, Game, game_ids)
+        links = objects_by_id(db, MarketLink, link_ids)
+        markets = objects_by_id(db, PolyMarket, {link.market_id for link in links.values() if link})
+        outcomes = objects_by_id(db, MarketOutcome, outcome_ids)
+        team_ids = {g.home_team_id for g in games.values()} | {g.away_team_id for g in games.values()}
+        teams = objects_by_id(db, Team, team_ids)
+        bindings = (
+            {
+                b.game_id: b
+                for b in db.scalars(select(ResultBindingRequest).where(ResultBindingRequest.game_id.in_(game_ids)))
+            }
+            if game_ids
+            else {}
+        )
         items = []
         for number, leg in enumerate(legs, 1):
-            game = db.get(Game, leg.game_id)
-            link = db.get(MarketLink, leg.market_link_id)
-            market = db.get(PolyMarket, link.market_id) if link else None
-            outcome = db.get(MarketOutcome, leg.outcome_id)
-            home = db.get(Team, game.home_team_id)
-            away = db.get(Team, game.away_team_id)
-            binding = db.scalar(select(ResultBindingRequest).where(ResultBindingRequest.game_id == game.id))
+            game = games.get(leg.game_id)
+            link = links.get(leg.market_link_id)
+            market = markets.get(link.market_id) if link else None
+            outcome = outcomes.get(leg.outcome_id)
+            home = teams.get(game.home_team_id) if game else None
+            away = teams.get(game.away_team_id) if game else None
+            binding = bindings.get(game.id) if game else None
             verified = bool(
                 binding
                 and binding.state == 'bound'
+                and game
                 and game.status == 'finished'
                 and game.home_score is not None
                 and game.away_score is not None
             )
             context = {
-                'sport': game.sport,
+                'sport': game.sport if game else None,
                 'question': market.question if market else None,
                 'outcome_label': outcome.label if outcome else None,
                 'home': getattr(home, 'source_name', None),
                 'away': getattr(away, 'source_name', None),
                 'home_score': game.home_score if verified else None,
                 'away_score': game.away_score if verified else None,
-                'provider_status': game.provider_status,
+                'provider_status': game.provider_status if game else None,
             }
             # 与单场共用同一套严格规则：大小分/让分/胜负可判断，其余不猜。
             won, basis = judge_score_detail(**context) if verified else (None, '外部赛果尚未绑定核实或比分未确认')
             items.append(
                 {
                     'leg_no': number,
-                    'game_id': str(game.id),
-                    'sport': game.sport,
-                    'home': team_data(home)['name_zh'] or home.source_name,
-                    'away': team_data(away)['name_zh'] or away.source_name,
-                    'starts_at': game.starts_at.isoformat(),
+                    'game_id': str(game.id) if game else str(leg.game_id),
+                    'sport': game.sport if game else None,
+                    'home': team_data(home)['name_zh'] or home.source_name if home else '',
+                    'away': team_data(away)['name_zh'] or away.source_name if away else '',
+                    'starts_at': game.starts_at.isoformat() if game else '',
                     'market_question': context['question'],
                     'outcome_label': context['outcome_label'],
                     'reference_price': format(leg.reference_price, 'f').rstrip('0').rstrip('.')
@@ -755,8 +773,8 @@ def combo_resolution(request: Request, ident: uuid.UUID):
                     else None,
                     'home_score': context['home_score'],
                     'away_score': context['away_score'],
-                    'game_finished': game.status == 'finished',
-                    'game_status': game.status,
+                    'game_finished': bool(game and game.status == 'finished'),
+                    'game_status': game.status if game else None,
                     'score_verified': verified,
                     'binding_state': binding.state if binding else None,
                     'result_judgment': {
@@ -773,45 +791,60 @@ def combo_resolution(request: Request, ident: uuid.UUID):
 
 
 def resolve_combo_items(items, direction):
+    from concurrent.futures import ThreadPoolExecutor
+
     import httpx
+
     from .combo_resolution import leg_agreement, summarize_combo
     from .order_resolution import read_resolution
     from .sports_sources import SourceError
 
-    with httpx.Client() as client:
-        for position, item in enumerate(items):
-            condition, index = item['condition_id'], item['outcome_index']
-            detail = {
-                'state': 'pending',
-                'outcome_won': None,
-                'market_status': None,
-                'market_status_text': None,
-                'resolved_at': None,
-                'market_error': None,
-            }
-            if position >= MAX_RESOLUTION_LEGS:
-                detail.update(state='unavailable', market_error='超过单次核对腿数上限，未查询该腿市场终态')
-            elif not condition or index not in (0, 1):
-                detail.update(state='unavailable', market_error='腿的市场条件或选项编号缺失')
-            else:
-                try:
-                    detail = read_resolution(client, condition, index)
-                    detail.setdefault('market_error', None)
-                    for key in ('outcome_won', 'market_status', 'market_status_text', 'resolved_at'):
-                        detail.setdefault(key, None)
-                except SourceError as exc:
-                    detail = {
-                        'state': 'unavailable',
-                        'outcome_won': None,
-                        'market_status': None,
-                        'market_status_text': None,
-                        'resolved_at': None,
-                        'market_error': str(exc),
-                    }
-            item['market'] = detail
-            item['result_won'] = item['result_judgment']['outcome_won']
-            item['market_won'] = detail['outcome_won'] if detail['state'] == 'resolved' else None
-            item['leg_agreement'] = leg_agreement(item)
+    def _empty_detail(**overrides):
+        base = {
+            'state': 'pending',
+            'outcome_won': None,
+            'market_status': None,
+            'market_status_text': None,
+            'resolved_at': None,
+            'market_error': None,
+        }
+        base.update(overrides)
+        return base
+
+    def _fetch_leg(condition, index):
+        try:
+            with httpx.Client(timeout=10) as client:
+                detail = read_resolution(client, condition, index)
+                detail.setdefault('market_error', None)
+                for key in ('outcome_won', 'market_status', 'market_status_text', 'resolved_at'):
+                    detail.setdefault(key, None)
+                return detail
+        except SourceError as exc:
+            return _empty_detail(state='unavailable', market_error=str(exc))
+
+    futures = {}
+    eligible = [
+        (position, item['condition_id'], item['outcome_index'])
+        for position, item in enumerate(items)
+        if position < MAX_RESOLUTION_LEGS and item['condition_id'] and item['outcome_index'] in (0, 1)
+    ]
+    if eligible:
+        with ThreadPoolExecutor(max_workers=min(5, len(eligible))) as pool:
+            for position, condition, index in eligible:
+                futures[position] = pool.submit(_fetch_leg, condition, index)
+
+    for position, item in enumerate(items):
+        condition, index = item['condition_id'], item['outcome_index']
+        if position >= MAX_RESOLUTION_LEGS:
+            detail = _empty_detail(state='unavailable', market_error='超过单次核对腿数上限，未查询该腿市场终态')
+        elif not condition or index not in (0, 1):
+            detail = _empty_detail(state='unavailable', market_error='腿的市场条件或选项编号缺失')
+        else:
+            detail = futures[position].result()
+        item['market'] = detail
+        item['result_won'] = item['result_judgment']['outcome_won']
+        item['market_won'] = detail['outcome_won'] if detail['state'] == 'resolved' else None
+        item['leg_agreement'] = leg_agreement(item)
     summary = summarize_combo(items, direction=direction)
     if len(items) > MAX_RESOLUTION_LEGS:
         summary['notice'] += f' 本次仅核对前 {MAX_RESOLUTION_LEGS} 条腿，其余腿未查询市场终态。'

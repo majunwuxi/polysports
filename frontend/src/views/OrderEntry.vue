@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import {onMounted,onUnmounted,ref,watch,computed} from 'vue'
-import {useRoute,useRouter} from 'vue-router'
-import {session,logout,clearSession,ApiError} from '../auth'
+import {useRoute} from 'vue-router'
+import {session} from '../auth'
+import {useSignOut} from '../composables/useSignOut'
 import {api} from '../api'
 import {computeAutoBudget} from '../utils/budget'
-import {subscribeClobBook} from '../utils/clobBookWs'
+import {type BookWsState,subscribeClobBook} from '../utils/clobBookWs'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
 import OrderPendingPanel from '../components/OrderPendingPanel.vue'
@@ -12,7 +13,7 @@ import CloseOrderPanel from '../components/CloseOrderPanel.vue'
 import OpenOrderForm from '../components/OpenOrderForm.vue'
 import OrderResultPanel from '../components/OrderResultPanel.vue'
 
-const route=useRoute(),router=useRouter()
+const route=useRoute()
 const props=defineProps<{ selection?: { link:string; outcome:string; reference?:string; marketUrl?:string } }>()
 const linkId=computed(()=>props.selection?.link ?? route.params.link)
 const outcomeId=computed(()=>props.selection?.outcome ?? route.params.outcome)
@@ -243,27 +244,32 @@ async function restorePending(){
   // 页面加载时自动查询一次服务端：订单可能早已被 worker 对账为终态，本机标记不该一直挡住新订单。
   if(pending.value)await lookup()
 }
-async function signOut(){
-  try{await logout();await router.replace('/login')}
-  catch(e){if(e instanceof ApiError&&e.status===401){clearSession();await router.replace('/login')}else message.value='退出请求未确认，请重试。'}
-}
+const signOut=useSignOut(message)
 watch(wallet,()=>{budgetTouched.value=false;void loadTradingLimits()})
 let stopBookWs: (() => void) | null = null
+const wsState=ref<BookWsState | 'idle'>('idle')
 const bookAssetId=computed(()=>!closing.value && typeof book.value?.asset_id==='string' ? book.value.asset_id : '')
 watch(bookAssetId,(assetId)=>{
   if(stopBookWs){stopBookWs();stopBookWs=null}
+  wsState.value='idle'
   if(!assetId)return
-  stopBookWs=subscribeClobBook(assetId,(patch)=>{
-    if(book.value && book.value.asset_id===assetId){
-      book.value={...book.value,bids:patch.bids,asks:patch.asks,observed_at:new Date().toISOString()}
-    }
-  })
+  stopBookWs=subscribeClobBook(
+    assetId,
+    (patch)=>{
+      if(book.value && book.value.asset_id===assetId){
+        book.value={...book.value,bids:patch.bids,asks:patch.asks,observed_at:new Date().toISOString()}
+      }
+    },
+    undefined,
+    (state)=>{if(bookAssetId.value===assetId)wsState.value=state},
+  )
 })
 onMounted(()=>{
   void restorePending()
 })
 onUnmounted(()=>{
   if(stopBookWs){stopBookWs();stopBookWs=null}
+  wsState.value='idle'
 })
 watch(()=>[linkId.value,outcomeId.value,closing.value],()=>{
   context.value=null;book.value=null;result.value=null;priceChange.value='';budgetTouched.value=false;size.value=''
@@ -286,6 +292,9 @@ watch(()=>[linkId.value,outcomeId.value,closing.value],()=>{
       </div>
     </div>
     <p role="status" class="form-message">{{message}}</p>
+    <p v-if="!closing && book && wsState !== 'idle'" class="muted" role="status">
+      {{ wsState === 'connected' ? '实时盘口已连接' : wsState === 'reconnecting' ? '盘口连接中断，正在自动重连…' : wsState === 'connecting' ? '实时盘口连接中…' : '实时盘口已断开，请点击刷新获取最新盘口' }}
+    </p>
 
     <OrderPendingPanel v-if="pending" v-model:acknowledged="clearAcknowledged"
       :state="result?.state||null" :reconcilable="reconcilable"

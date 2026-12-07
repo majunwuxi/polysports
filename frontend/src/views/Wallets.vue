@@ -4,11 +4,11 @@ import AppTopbar from '../components/AppTopbar.vue'
 import WalletDiagnosticSteps from '../components/WalletDiagnosticSteps.vue'
 import {formatDateTimeSeconds} from '../utils/format'
 import {onActivated,onDeactivated,onMounted,ref} from 'vue'
-import {useRouter} from 'vue-router'
-import {session,logout,clearSession,ApiError} from '../auth'
+import {session} from '../auth'
+import {useSignOut} from '../composables/useSignOut'
 import {api} from '../api'
 type Wallet={id:string;label:string;wallet_address:string;signer_address:string;wallet_type:string}
-const router=useRouter(),menuOpen=ref(false),wallets=ref<Wallet[]>([]),selected=ref<any>(null),message=ref('')
+const menuOpen=ref(false),wallets=ref<Wallet[]>([]),selected=ref<any>(null),message=ref('')
 async function load(){try{wallets.value=(await api('/wallets')).items}catch{message.value='钱包列表加载失败。'}}
 const checking=ref(false)
 async function status(wallet:Wallet){
@@ -19,7 +19,7 @@ async function status(wallet:Wallet){
   catch{message.value='钱包状态不可用，请稍后重试。'}
   finally{checking.value=false}
 }
-async function signOut(){try{await logout();await router.replace('/login')}catch(e){if(e instanceof ApiError&&e.status===401){clearSession();await router.replace('/login')}else message.value='退出请求未确认，请重试。'}}
+const signOut=useSignOut(message)
 onMounted(load)
 let activated=false
 onActivated(()=>{if(!activated){activated=true;return}void load()})

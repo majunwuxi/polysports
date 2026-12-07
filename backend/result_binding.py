@@ -120,6 +120,18 @@ def find_fixture_candidates(
     if not provider:
         raise ValueError('unsupported sport')
     fixtures, _, _ = fetch_schedule(provider, key, starts_at - timedelta(hours=18), client)
+    if provider == 'balldontlie':
+        try:
+            preseason, _, _ = fetch_schedule(
+                provider, key, starts_at - timedelta(hours=18), client, season_type='preseason'
+            )
+            if preseason:
+                by_id = {item.external_id: item for item in fixtures}
+                for item in preseason:
+                    by_id.setdefault(item.external_id, item)
+                fixtures = list(by_id.values())
+        except SourceError:
+            pass
     matches, info = match_fixture_candidates_detailed(
         sport, starts_at, home_name, away_name, fixtures, home_aliases=home_aliases, away_aliases=away_aliases
     )
@@ -137,7 +149,7 @@ def unique_nba_fixture_id(sport, matches):
 
 
 def process_pending_binding(engine, settings, client):
-    """领取一个到期请求；行锁确保多个 worker 不会同时处理同一赛事。"""
+    """两阶段处理待绑定请求：短事务领单 -> 释放连接后拉取外部赛程 -> 短事务落库。"""
     with Session(engine) as db, db.begin():
         now = db_now(db)
         request = db.scalar(
@@ -155,25 +167,57 @@ def process_pending_binding(engine, settings, client):
         )
         if request is None:
             return False
+        # 短暂占用下次探测时间作为跨进程租约，防止在释放连接期间被其他 worker 重复领取
+        request.next_attempt_at = now + timedelta(minutes=2)
+        request.updated_at = now
         game = db.get(Game, request.game_id)
         home = db.get(Team, game.home_team_id)
         away = db.get(Team, game.away_team_id)
-        secret = settings.api_football_key if request.provider == 'api_football' else settings.balldontlie_key
         home_aliases = verified_team_names(db, home) if game.sport == 'football' else None
         away_aliases = verified_team_names(db, away) if game.sport == 'football' else None
-        try:
-            diagnostics = {}
-            matches = find_fixture_candidates(
-                client,
-                secret.get_secret_value() if secret else '',
-                game.sport,
-                game.starts_at,
-                home.source_name,
-                away.source_name,
-                home_aliases=home_aliases,
-                away_aliases=away_aliases,
-                diagnostics=diagnostics,
-            )
+        ctx = {
+            'request_id': request.id,
+            'provider': request.provider,
+            'sport': game.sport,
+            'starts_at': game.starts_at,
+            'home_name': home.source_name,
+            'away_name': away.source_name,
+            'home_aliases': home_aliases,
+            'away_aliases': away_aliases,
+        }
+
+    secret = settings.api_football_key if ctx['provider'] == 'api_football' else settings.balldontlie_key
+    matches = None
+    diagnostics = {}
+    error_code = None
+    try:
+        matches = find_fixture_candidates(
+            client,
+            secret.get_secret_value() if secret else '',
+            ctx['sport'],
+            ctx['starts_at'],
+            ctx['home_name'],
+            ctx['away_name'],
+            home_aliases=ctx['home_aliases'],
+            away_aliases=ctx['away_aliases'],
+            diagnostics=diagnostics,
+        )
+    except SourceError as exc:
+        error_code = exc.code
+    except Exception:
+        log.exception('binding_fetch_failed request_id=%s', ctx['request_id'])
+        error_code = 'internal_error'
+
+    with Session(engine) as db, db.begin():
+        now = db_now(db)
+        request = db.scalar(
+            select(ResultBindingRequest).where(ResultBindingRequest.id == ctx['request_id']).with_for_update()
+        )
+        if request is None or request.state not in ('pending', 'needs_review'):
+            return True
+        if error_code is not None:
+            request.last_error_code = error_code
+        elif matches is not None:
             request.candidates = [
                 {
                     'id': item.external_id,
@@ -189,16 +233,16 @@ def process_pending_binding(engine, settings, client):
                 # 只记录脱敏的匹配上下文，用于区分队名差异、主客相反或外部赛程缺失。
                 log.info(
                     'binding_no_match sport=%s provider=%s starts_at=%s home=%s away=%s %s',
-                    game.sport,
-                    request.provider,
-                    game.starts_at.isoformat(),
-                    home.source_name,
-                    away.source_name,
+                    ctx['sport'],
+                    ctx['provider'],
+                    ctx['starts_at'].isoformat(),
+                    ctx['home_name'],
+                    ctx['away_name'],
                     json.dumps(diagnostics, ensure_ascii=False, default=str),
                 )
-            if matches:
+            else:
                 request.state = 'needs_review'
-                fixture_id = unique_nba_fixture_id(game.sport, matches)
+                fixture_id = unique_nba_fixture_id(ctx['sport'], matches)
                 if fixture_id:
                     # 约束之外再按来源编号串行化，避免两个赛事并发绑定同一场比赛。
                     db.execute(
@@ -224,8 +268,6 @@ def process_pending_binding(engine, settings, client):
                             request.fixture_id = None
                             request.state = 'needs_review'
                             request.last_error_code = 'fixture_already_bound'
-        except SourceError as exc:
-            request.last_error_code = exc.code
         request.updated_at = now
         request.next_attempt_at = now + timedelta(minutes=10)
         return True

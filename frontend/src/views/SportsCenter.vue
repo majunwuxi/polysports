@@ -5,7 +5,8 @@ import WalletComboActivity from "../components/WalletComboActivity.vue"
 import { ref, watch, nextTick, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import OrderEntry from './OrderEntry.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { session, logout, clearSession, ApiError } from '../auth'
+import { session } from '../auth'
+import { useSignOut } from '../composables/useSignOut'
 import { api } from '../api'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
@@ -404,7 +405,7 @@ async function saveTeam() {
   } catch {teamError.value='球队资料保存失败，译名可能已保存；请刷新后核对。'}
   finally {savingTeam.value=false}
 }
-async function signOut() {try {await logout(); await router.replace('/login')} catch(e) {if(e instanceof ApiError && e.status===401) {clearSession(); await router.replace('/login')} else message.value='退出请求未确认，请重试。'}}
+const signOut = useSignOut(message)
 const lastLoadedRouteKey = ref('')
 const currentRouteKey = () => `${sport()}|${String(route.query.watched ?? '')}|${String(route.query.game ?? '')}`
 

@@ -164,3 +164,93 @@ def test_api_returns_rejected_error_envelope(monkeypatch):
     response = redeem_api._execute(request, 'single', uuid.uuid4(), str(uuid.uuid4()))
     assert response.status_code == 409
     assert b'REDEEM_REJECTED' in response.body
+
+
+def test_parse_receipt_collateral_payout_sums_matching_transfers():
+    from decimal import Decimal
+    from backend.redeem_gateway import COLLATERAL_TOKENS, ERC20_TRANSFER_TOPIC, parse_receipt_collateral_payout
+
+    wallet = '0x' + 'ab' * 20
+    to_topic = '0x' + '0' * 24 + 'ab' * 20
+    other_topic = '0x' + '0' * 24 + 'cd' * 20
+    token = next(iter(COLLATERAL_TOKENS))
+    receipt = {
+        'status': 1,
+        'logs': [
+            # Valid transfer of 3.25 pUSD (3_250_000 micro units)
+            {'address': token.upper(), 'topics': [ERC20_TRANSFER_TOPIC, other_topic, to_topic], 'data': hex(3_250_000)},
+            # Transfer to another address -> ignored
+            {'address': token, 'topics': [ERC20_TRANSFER_TOPIC, to_topic, other_topic], 'data': hex(9_000_000)},
+            # Unrelated token -> ignored
+            {'address': '0x' + '9' * 40, 'topics': [ERC20_TRANSFER_TOPIC, other_topic, to_topic], 'data': hex(5_000_000)},
+        ],
+    }
+    assert parse_receipt_collateral_payout(receipt, wallet) == Decimal('3.25')
+
+
+def test_reconcile_redemption_confirms_from_receipt_and_unblocks_stale(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+    from backend import redeem
+
+    row_id = uuid.uuid4()
+    wallet = '0x' + '1' * 40
+    now = datetime.now(UTC)
+
+    class FakeSession:
+        def __init__(self, _engine):
+            self.row = SimpleNamespace(
+                id=row_id,
+                wallet_address=wallet,
+                target_type='combo',
+                condition_id=None,
+                outcome_index=None,
+                position_id='9001',
+                tx_hash='0x' + 'a' * 64,
+                transaction_id='relayer-1',
+                collateral_before=Decimal('10'),
+                state='unknown',
+                updated_at=now - timedelta(minutes=20),
+            )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, _model, ident):
+            return self.row if ident == row_id else None
+
+    monkeypatch.setattr(redeem, 'Session', FakeSession)
+    monkeypatch.setattr(redeem, 'db_now', lambda _db: now)
+    finished = []
+    monkeypatch.setattr(
+        redeem,
+        '_finish',
+        lambda _engine, ident, state, **kwargs: finished.append((ident, state, kwargs)) or {'state': state, **kwargs},
+    )
+
+    # 1) Confirmed on-chain receipt resolves to confirmed with receipt payout
+    monkeypatch.setattr(
+        redeem,
+        'inspect_redeem_receipt',
+        lambda _s, _tx, _w: {'state': 'confirmed', 'payout': Decimal('12.5')},
+    )
+    settings = SimpleNamespace(polygon_rpc_url='https://rpc.example')
+    res = redeem.reconcile_redemption(object(), settings, row_id)
+    assert res['state'] == 'confirmed'
+    assert res['payout'] == Decimal('12.5')
+
+    # 2) Reverted receipt resolves to rejected
+    monkeypatch.setattr(redeem, 'inspect_redeem_receipt', lambda _s, _tx, _w: {'state': 'reverted', 'payout': None})
+    res2 = redeem.reconcile_redemption(object(), settings, row_id)
+    assert res2['state'] == 'rejected'
+    assert res2['code'] == 'redeem_reverted'
+
+    # 3) Pending receipt + stale + position still redeemable -> rejected/retryable
+    monkeypatch.setattr(redeem, 'inspect_redeem_receipt', lambda _s, _tx, _w: {'state': 'pending', 'payout': None})
+    monkeypatch.setattr(redeem, 'fetch_redeemable_combo_positions', lambda _c, _w: {'9001': {'shares': Decimal('5')}})
+    res3 = redeem.reconcile_redemption(object(), settings, row_id, client=object(), stale_minutes=15)
+    assert res3['state'] == 'rejected'
+    assert res3['code'] == 'redeem_expired_retryable'

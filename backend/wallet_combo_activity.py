@@ -41,15 +41,47 @@ def position_legs(client, wallet, condition, token, events):
             event = market.get('event') or {}
             event_id = str(event.get('event_id') or '')
             if event_id.isdecimal() and event_id not in events:
-                response = client.get('https://gamma-api.polymarket.com/events/' + event_id)
-                response.raise_for_status()
-                data = response.json()
-                events[event_id] = str(data.get('gameId') or '') if str(data.get('id')) == event_id else ''
+                try:
+                    response = client.get('https://gamma-api.polymarket.com/events/' + event_id)
+                    response.raise_for_status()
+                    data = response.json()
+                    events[event_id] = str(data.get('gameId') or '') if str(data.get('id')) == event_id else ''
+                except (httpx.HTTPError, ValueError):
+                    events[event_id] = ''
             result.append({'index': leg['leg_outcome_index'], 'condition': leg['leg_condition_id'], 'game': events.get(event_id, ''),
                            'title': market.get('question') or market.get('title') or event.get('event_title'),
                            'outcome': leg.get('leg_outcome_label') or market.get('outcome')})
         return result
     return []
+
+
+def _fetch_wallet_combo_records(client, wallet, start, now):
+    events, positions, records = {}, {}, []
+    rows = pages(
+        client,
+        'activity',
+        {'user': wallet, 'type': 'TRADE', 'start': int(start.timestamp()), 'end': int(now.timestamp())},
+    )
+    for row in rows:
+        if row.get('is_combo') is not True or row['proxy_wallet'].lower() != wallet or row['type'] != 'TRADE':
+            continue
+        token = str(row['token_id'])
+        if token not in positions:
+            positions[token] = position_legs(client, wallet, row['condition_id'], token, events)
+        records.append(
+            {
+                'wallet': wallet,
+                'tx': row['transaction_hash'],
+                'token': token,
+                'side': row['side'],
+                'at': datetime.fromtimestamp(row['timestamp'], UTC),
+                'title': row['title'],
+                'size': str(row['size']),
+                'amount': str(row['usdc_size']),
+                'legs': json.dumps(positions[token]),
+            }
+        )
+    return records
 
 
 def sync_wallet(db, client, wallet):
@@ -60,33 +92,63 @@ def sync_wallet(db, client, wallet):
     if last and now - last < timedelta(minutes=1):
         return
     start = now - timedelta(hours=1 if last else 8)
-    events, positions = {}, {}
-    rows = pages(client, 'activity', {'user': wallet, 'type': 'TRADE',
-                                       'start': int(start.timestamp()), 'end': int(now.timestamp())})
-    for row in rows:
-        if row.get('is_combo') is not True or row['proxy_wallet'].lower() != wallet or row['type'] != 'TRADE':
-            continue
-        token = str(row['token_id'])
-        if token not in positions:
-            positions[token] = position_legs(client, wallet, row['condition_id'], token, events)
-        db.execute(text("""
-            INSERT INTO wallet_combo_activity(wallet, tx, token, side, traded_at, title, size, amount, legs)
-            VALUES (:wallet,:tx,:token,:side,:at,:title,:size,:amount,CAST(:legs AS jsonb))
-            ON CONFLICT (wallet,tx,token,side) DO UPDATE SET legs=CASE WHEN excluded.legs='[]'::jsonb
-                THEN wallet_combo_activity.legs ELSE excluded.legs END
-        """), dict(wallet=wallet, tx=row['transaction_hash'], token=token, side=row['side'],
-                   at=datetime.fromtimestamp(row['timestamp'], UTC), title=row['title'], size=str(row['size']),
-                   amount=str(row['usdc_size']), legs=json.dumps(positions[token])))
-    db.execute(text("""INSERT INTO wallet_combo_sync VALUES (:wallet,:now)
-        ON CONFLICT(wallet) DO UPDATE SET succeeded_at=excluded.succeeded_at"""), {'wallet': wallet, 'now': now})
+    for params in _fetch_wallet_combo_records(client, wallet, start, now):
+        db.execute(
+            text("""
+                INSERT INTO wallet_combo_activity(wallet, tx, token, side, traded_at, title, size, amount, legs)
+                VALUES (:wallet,:tx,:token,:side,:at,:title,:size,:amount,CAST(:legs AS jsonb))
+                ON CONFLICT (wallet,tx,token,side) DO UPDATE SET legs=CASE WHEN excluded.legs='[]'::jsonb
+                    THEN wallet_combo_activity.legs ELSE excluded.legs END
+            """),
+            params,
+        )
+    db.execute(
+        text("""INSERT INTO wallet_combo_sync VALUES (:wallet,:now)
+            ON CONFLICT(wallet) DO UPDATE SET succeeded_at=excluded.succeeded_at"""),
+        {'wallet': wallet, 'now': now},
+    )
 
 
 def sync_wallet_combos(engine, settings):
     with httpx.Client(timeout=10) as client:
         for wallet in settings.wallets:
+            addr = wallet.wallet_address.lower()
             try:
+                with Session(engine) as db:
+                    now = db_now(db)
+                    last = db.scalar(
+                        text("SELECT succeeded_at FROM wallet_combo_sync WHERE wallet=:wallet"), {'wallet': addr}
+                    )
+                    if last and now - last < timedelta(minutes=1):
+                        continue
+                    start = now - timedelta(hours=1 if last else 8)
+                records = _fetch_wallet_combo_records(client, addr, start, now)
                 with Session(engine) as db, db.begin():
-                    sync_wallet(db, client, wallet.wallet_address.lower())
+                    if not db.scalar(
+                        text("SELECT pg_try_advisory_xact_lock(hashtext(:key))"), {'key': 'combo-activity:' + addr}
+                    ):
+                        continue
+                    write_now = db_now(db)
+                    latest = db.scalar(
+                        text("SELECT succeeded_at FROM wallet_combo_sync WHERE wallet=:wallet"), {'wallet': addr}
+                    )
+                    if latest and write_now - latest < timedelta(minutes=1):
+                        continue
+                    for params in records:
+                        db.execute(
+                            text("""
+                                INSERT INTO wallet_combo_activity(wallet, tx, token, side, traded_at, title, size, amount, legs)
+                                VALUES (:wallet,:tx,:token,:side,:at,:title,:size,:amount,CAST(:legs AS jsonb))
+                                ON CONFLICT (wallet,tx,token,side) DO UPDATE SET legs=CASE WHEN excluded.legs='[]'::jsonb
+                                    THEN wallet_combo_activity.legs ELSE excluded.legs END
+                            """),
+                            params,
+                        )
+                    db.execute(
+                        text("""INSERT INTO wallet_combo_sync VALUES (:wallet,:now)
+                            ON CONFLICT(wallet) DO UPDATE SET succeeded_at=excluded.succeeded_at"""),
+                        {'wallet': addr, 'now': write_now},
+                    )
             except Exception:
                 log.exception('wallet_combo_activity_sync_failed')
 

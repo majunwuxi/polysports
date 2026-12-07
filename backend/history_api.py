@@ -40,6 +40,7 @@ from .trading import as_data, prefetch_intents
 router = APIRouter(prefix='/api/v1')
 TZ8 = timezone(timedelta(hours=8))
 EXCEL_ROWS = 1_048_576
+MAX_EXPORT_ROWS = 50_000
 
 
 class HistoryPage(BaseModel):
@@ -463,6 +464,7 @@ def output_rows(engine, kind, sport, start, end, status, wallet_id, trade_kind):
             rows = db.scalars(
                 game_query(sport, start, end, status)
                 .order_by(Game.starts_at.desc(), Game.id.desc())
+                .limit(MAX_EXPORT_ROWS)
                 .execution_options(yield_per=200)
             )
             for batch in batched(rows):
@@ -474,6 +476,7 @@ def output_rows(engine, kind, sport, start, end, status, wallet_id, trade_kind):
             rows = db.execute(
                 select(source)
                 .order_by(source.c.created_at.desc(), source.c.id.desc(), source.c.kind.desc())
+                .limit(MAX_EXPORT_ROWS)
                 .execution_options(yield_per=200)
             )
             for batch in batched(rows):
@@ -686,6 +689,7 @@ def output_ou45_rows(engine, start, end, slot_hour):
         rows = db.scalars(
             ou45_query(start, end, slot_hour)
             .order_by(FootballOu45Snapshot.captured_at.desc(), FootballOu45Snapshot.id.desc())
+            .limit(MAX_EXPORT_ROWS)
             .execution_options(yield_per=200)
         )
         for batch in batched(rows):

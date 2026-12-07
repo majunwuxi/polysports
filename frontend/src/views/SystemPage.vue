@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onActivated, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { session, logout, clearSession, ApiError } from '../auth'
+import { session } from '../auth'
+import { useSignOut } from '../composables/useSignOut'
 import { api } from '../api'
 import { formatDateTime } from '../utils/format'
 import AppSidebar from '../components/AppSidebar.vue'
@@ -21,8 +21,7 @@ type Job = {
 }
 type Worker = { id: string; state: string; last_seen_at: string }
 
-const router = useRouter(),
-  menuOpen = ref(false),
+const menuOpen = ref(false),
   revision = ref(0),
   items = ref<Schedule[]>([]),
   jobs = ref<Job[]>([]),
@@ -238,19 +237,7 @@ async function showRuns(job: Job) {
   }
 }
 
-async function signOut() {
-  try {
-    await logout()
-    await router.replace('/login')
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 401) {
-      clearSession()
-      await router.replace('/login')
-    } else {
-      message.value = '退出请求未确认，请重试。'
-    }
-  }
-}
+const signOut = useSignOut(message)
 
 onMounted(() => {
   void load()

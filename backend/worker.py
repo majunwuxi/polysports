@@ -367,8 +367,9 @@ def process_one(engine, settings, owner, client=None, lease_seconds=120) -> bool
 
 def main():
     logging.basicConfig(level=logging.INFO)
-    from .wallet_combo_activity import schedule_imported_combo_games, sync_wallet_combos
     from .external_order_sync import sync_external_orders
+    from .redeem import reconcile_stuck_redemptions
+    from .wallet_combo_activity import schedule_imported_combo_games, sync_wallet_combos
 
     settings = get_settings()
     engine = make_engine(settings)
@@ -397,6 +398,10 @@ def main():
                         sync_external_orders(engine, settings)
                     except Exception:
                         log.exception('scheduler_failed')
+                    try:
+                        reconcile_stuck_redemptions(engine, settings, client=client)
+                    except Exception:
+                        log.exception('redeem_reconcile_failed')
                     last_schedule = now
                 worked = process_one(engine, settings, str(worker_id), client=client)
                 from .result_binding import process_pending_binding

@@ -87,3 +87,38 @@ def test_long_numeric_decimals_are_shortened_for_display():
                      fills=[], score_verified=True)
     assert pnl['amount'] == '2.0992'
     assert pnl['label'] == '约亏损 2.0992 pUSD'
+
+
+def test_single_early_close_full_and_partial():
+    # 全仓提前平仓：无需等赛果核实即可确定已实现盈利
+    fills = [{'size': '10', 'price': '0.4', 'status': 'CONFIRMED'}]
+    full = single_pnl(
+        side='BUY', matched_size='10', limit_price='0.4', result_won=None, fills=fills,
+        score_verified=False, closed_shares='10', close_proceeds='6.5',
+    )
+    assert full['tone'] == 'profit'
+    assert full['cost'] == '4' and full['payout'] == '6.5'
+    assert full['amount'] == '2.5' and full['estimated'] is False
+
+    # 部分平仓（卖出 4 份得 2.8）+ 剩余 6 份终态获胜（6.0） -> 总收入 8.8，成本 4 -> 盈利 4.8
+    partial_win = single_pnl(
+        side='BUY', matched_size='10', limit_price='0.4', result_won=True, fills=fills,
+        score_verified=True, closed_shares='4', close_proceeds='2.8',
+    )
+    assert partial_win['tone'] == 'profit'
+    assert partial_win['payout'] == '8.8' and partial_win['amount'] == '4.8'
+
+
+def test_combo_early_close_full_and_partial():
+    fill = {'state': 'confirmed', 'cost': '5', 'size': '10', 'source': 'signed_order'}
+    full = combo_pnl(
+        direction='BUY', by_score=None, fill=fill, closed_shares='10', close_proceeds='7.2',
+    )
+    assert full['tone'] == 'profit'
+    assert full['cost'] == '5' and full['payout'] == '7.2' and full['amount'] == '2.2'
+
+    partial_loss = combo_pnl(
+        direction='BUY', by_score=False, fill=fill, closed_shares='4', close_proceeds='3',
+    )
+    assert partial_loss['tone'] == 'loss'
+    assert partial_loss['payout'] == '3' and partial_loss['amount'] == '2'

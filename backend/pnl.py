@@ -94,52 +94,107 @@ def confirmed_cost(fills, shares: Decimal):
     return cost if total == shares else None
 
 
-def single_pnl(*, side, matched_size, limit_price, result_won, fills=None, score_verified=False):
-    """单场 BUY 订单的卡片盈亏；赛果未确认或无法判断时不给出金额。"""
+def single_pnl(
+    *,
+    side,
+    matched_size,
+    limit_price,
+    result_won,
+    fills=None,
+    score_verified=False,
+    closed_shares=None,
+    close_proceeds=None,
+):
+    """单场 BUY 订单的卡片盈亏；支持提前平仓已实现回款与剩余份额终态结算合并核算。"""
     if side != 'BUY':
         return _not_applicable('卖出平仓按成交价结算，不适用市场终态赔付，卡片不标注终态盈亏')
-    if not score_verified or type(result_won) is not bool:
-        return _pending('赛果尚未确认或市场命题无法判断，暂不标注盈亏')
     shares = _decimal(matched_size)
     if shares is None or shares <= 0:
         return _pending('订单没有已确认的成交份额，暂不标注盈亏')
+    closed = _decimal(closed_shares) if closed_shares is not None else None
+    proceeds = _decimal(close_proceeds) if close_proceeds is not None else None
+    has_close = closed is not None and closed > 0 and proceeds is not None and proceeds >= 0
+    effective_closed = min(shares, closed) if has_close else Decimal(0)
+    remaining = shares - effective_closed
+    if remaining > 0 and (not score_verified or type(result_won) is not bool):
+        return _pending('赛果尚未确认或市场命题无法判断，暂不标注盈亏')
     with localcontext() as context:
         context.prec = 60
-        payout = shares if result_won else Decimal(0)
+        settlement_payout = (remaining if result_won else Decimal(0)) if remaining > 0 else Decimal(0)
+        payout = (proceeds if has_close else Decimal(0)) + settlement_payout
         cost = confirmed_cost(fills, shares)
         if cost is not None:
             basis, estimated = 'confirmed_fills', False
-            detail = (
-                f'成交成本 {_money(cost)} pUSD（CONFIRMED 成交明细已覆盖 {_money(shares)} 份）'
-                f' · 终态收入 {_money(payout)} pUSD'
-            )
+            if has_close and remaining == 0:
+                detail = (
+                    f'成交成本 {_money(cost)} pUSD（CONFIRMED 成交明细已覆盖 {_money(shares)} 份）'
+                    f' · 已提前平仓 {_money(effective_closed)} 份，卖出收入 {_money(payout)} pUSD'
+                )
+            elif has_close:
+                detail = (
+                    f'成交成本 {_money(cost)} pUSD（CONFIRMED 成交明细已覆盖 {_money(shares)} 份）'
+                    f' · 提前平仓 {_money(effective_closed)} 份收入 {_money(proceeds)} pUSD'
+                    f' + 剩余 {_money(remaining)} 份终态收入 {_money(settlement_payout)} pUSD'
+                )
+            else:
+                detail = (
+                    f'成交成本 {_money(cost)} pUSD（CONFIRMED 成交明细已覆盖 {_money(shares)} 份）'
+                    f' · 终态收入 {_money(payout)} pUSD'
+                )
         else:
             price = _decimal(limit_price)
             if price is None or price <= 0 or price >= 1:
                 return _pending('缺少可用的 CONFIRMED 成交明细与有效限价，成本无法核算')
             cost = shares * price
             basis, estimated = 'limit_estimate', True
-            detail = (
-                f'未取得完整 CONFIRMED 成交明细，成本按限价 {_money(price)} × '
-                f'{_money(shares)} 份估算为 {_money(cost)} pUSD；实际成本以成交记录为准'
-            )
+            if has_close and remaining == 0:
+                detail = (
+                    f'未取得完整 CONFIRMED 成交明细，成本按限价 {_money(price)} × '
+                    f'{_money(shares)} 份估算为 {_money(cost)} pUSD；已提前平仓卖出收入 {_money(payout)} pUSD'
+                )
+            elif has_close:
+                detail = (
+                    f'未取得完整 CONFIRMED 成交明细，成本按限价 {_money(price)} × '
+                    f'{_money(shares)} 份估算为 {_money(cost)} pUSD；'
+                    f'提前平仓收入 {_money(proceeds)} pUSD + 剩余终态收入 {_money(settlement_payout)} pUSD'
+                )
+            else:
+                detail = (
+                    f'未取得完整 CONFIRMED 成交明细，成本按限价 {_money(price)} × '
+                    f'{_money(shares)} 份估算为 {_money(cost)} pUSD；实际成本以成交记录为准'
+                )
         return _result(pnl=payout - cost, cost=cost, payout=payout, basis=basis, estimated=estimated, detail=detail)
 
 
-def combo_pnl(*, direction, by_score, quantity=None, quote=None, fill=None):
-    """组合 BUY 的卡片盈亏：有 CONFIRMED 成交明细给确定金额，否则按报价估算并标「约」。"""
+def combo_pnl(
+    *,
+    direction,
+    by_score,
+    quantity=None,
+    quote=None,
+    fill=None,
+    closed_shares=None,
+    close_proceeds=None,
+):
+    """组合 BUY 的卡片盈亏：支持提前平仓已实现回款与剩余份额终态结算合并核算。"""
     if direction != 'BUY':
         return _not_applicable('组合卖出按报价成交，不适用终态胜负核对')
-    if type(by_score) is not bool:
-        return _pending('组合赛果尚未全部判断，暂不标注盈亏')
     fill = fill or {}
     cost = _decimal(fill.get('cost'))
     shares = _decimal(fill.get('size'))
     confirmed = fill.get('state') == 'confirmed' and cost is not None and shares is not None and cost > 0 and shares > 0
+    closed = _decimal(closed_shares) if closed_shares is not None else None
+    proceeds = _decimal(close_proceeds) if close_proceeds is not None else None
+    has_close = closed is not None and closed > 0 and proceeds is not None and proceeds >= 0
     with localcontext() as context:
         context.prec = 60
         if confirmed:
-            payout = shares if by_score else Decimal(0)
+            effective_closed = min(shares, closed) if has_close else Decimal(0)
+            remaining = shares - effective_closed
+            if remaining > 0 and type(by_score) is not bool:
+                return _pending('组合赛果尚未全部判断，暂不标注盈亏')
+            settlement_payout = (remaining if by_score else Decimal(0)) if remaining > 0 else Decimal(0)
+            payout = (proceeds if has_close else Decimal(0)) + settlement_payout
             origin = (
                 '签名接受订单的 makerAmount/takerAmount'
                 if fill.get('source') == 'signed_order'
@@ -147,11 +202,18 @@ def combo_pnl(*, direction, by_score, quantity=None, quote=None, fill=None):
                 if fill.get('source') == 'wallet_activity'
                 else '官方签名报价按 micro-USDC 精度重建的成交金额'
             )
-            detail = (
-                f'成交成本 {_money(cost)} pUSD（{origin}）· 实际份额 {_money(shares)} 份'
-                f' · 终态收入 {_money(payout)} pUSD；'
-                f'组合按全中口径结算，不等于链上赎回或实际到账'
-            )
+            if has_close:
+                detail = (
+                    f'成交成本 {_money(cost)} pUSD（{origin}）· 实际份额 {_money(shares)} 份'
+                    f' · 提前平仓 {_money(effective_closed)} 份收入 {_money(proceeds)} pUSD'
+                    f' · 剩余终态收入 {_money(settlement_payout)} pUSD'
+                )
+            else:
+                detail = (
+                    f'成交成本 {_money(cost)} pUSD（{origin}）· 实际份额 {_money(shares)} 份'
+                    f' · 终态收入 {_money(payout)} pUSD；'
+                    f'组合按全中口径结算，不等于链上赎回或实际到账'
+                )
             basis, estimated = 'combo_fill', False
         else:
             quote = quote or {}
@@ -164,11 +226,23 @@ def combo_pnl(*, direction, by_score, quantity=None, quote=None, fill=None):
                 shares = cost / price
             if cost is None or cost <= 0 or shares is None or shares <= 0:
                 return _pending('缺少已确认报价的投入或预计份额，组合盈亏无法估算')
-            payout = shares if by_score else Decimal(0)
-            detail = (
-                f'该组合尚未落库 CONFIRMED 成交明细；按已确认报价投入 {_money(cost)} pUSD 与预计份额 '
-                f'{_money(shares)} 份估算，全中收入 {_money(payout)} pUSD；'
-                f'实际赔付以 Polymarket 组合仓位终态为准'
-            )
+            effective_closed = min(shares, closed) if has_close else Decimal(0)
+            remaining = shares - effective_closed
+            if remaining > 0 and type(by_score) is not bool:
+                return _pending('组合赛果尚未全部判断，暂不标注盈亏')
+            settlement_payout = (remaining if by_score else Decimal(0)) if remaining > 0 else Decimal(0)
+            payout = (proceeds if has_close else Decimal(0)) + settlement_payout
+            if has_close:
+                detail = (
+                    f'该组合尚未落库 CONFIRMED 成交明细；按已确认报价投入 {_money(cost)} pUSD 与预计份额 '
+                    f'{_money(shares)} 份估算，提前平仓收入 {_money(proceeds)} pUSD'
+                    f' + 剩余终态收入 {_money(settlement_payout)} pUSD'
+                )
+            else:
+                detail = (
+                    f'该组合尚未落库 CONFIRMED 成交明细；按已确认报价投入 {_money(cost)} pUSD 与预计份额 '
+                    f'{_money(shares)} 份估算，全中收入 {_money(payout)} pUSD；'
+                    f'实际赔付以 Polymarket 组合仓位终态为准'
+                )
             basis, estimated = 'quote_estimate', True
         return _result(pnl=payout - cost, cost=cost, payout=payout, basis=basis, estimated=estimated, detail=detail)
