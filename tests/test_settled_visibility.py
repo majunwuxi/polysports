@@ -16,7 +16,7 @@ from backend.models import ComboRFQ, TradeIntent
 
 def mock_request():
     return SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(engine=object())),
+        app=SimpleNamespace(state=SimpleNamespace(engine=object(), settings=SimpleNamespace(wallets=[]))),
         state=SimpleNamespace(request_id='mock'))
 
 
@@ -29,6 +29,7 @@ def capture(monkeypatch, module):
         def __enter__(self): return self
         def __exit__(self, *args): pass
         def scalars(self, query): seen.append(query); return []
+        def execute(self, query): return []
 
     monkeypatch.setattr(module, 'Session', SessionMock)
     return seen

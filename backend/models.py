@@ -7,6 +7,7 @@ from decimal import Decimal
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Column,
     Date,
     DateTime,
     ForeignKey,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Table,
     Text,
     Time,
     UniqueConstraint,
@@ -852,3 +854,31 @@ class FootballOu45Snapshot(Base):
     accepting_orders: Mapped[bool | None] = mapped_column(Boolean)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(80))
+
+
+# These tables are queried with SQL, but are also part of Alembic's schema metadata.
+_wallet_combo_activity = Table(
+    'wallet_combo_activity', Base.metadata,
+    Column('wallet', Text, primary_key=True),
+    Column('tx', Text, primary_key=True),
+    Column('token', Text, primary_key=True),
+    Column('side', Text, primary_key=True),
+    Column('traded_at', DateTime(timezone=True), nullable=False),
+    Column('title', Text, nullable=False),
+    Column('size', Numeric, nullable=False),
+    Column('amount', Numeric, nullable=False),
+    Column('legs', JSONB, nullable=False),
+)
+Index('ix_wallet_combo_activity_time', _wallet_combo_activity.c.traded_at.desc())
+Table(
+    'wallet_combo_sync', Base.metadata,
+    Column('wallet', Text, primary_key=True),
+    Column('succeeded_at', DateTime(timezone=True), nullable=False),
+)
+Table(
+    'external_order_sync', Base.metadata,
+    Column('wallet_id', UUID(as_uuid=True), primary_key=True),
+    Column('attempted_at', DateTime(timezone=True)),
+    Column('succeeded_at', DateTime(timezone=True)),
+    Column('error', String(80)),
+)

@@ -273,6 +273,15 @@ def test_scheduler_watch_due_concurrency_expiry_and_finish(pg):
     assert renew(pg,job_id,old_token,120)
     with pg.begin() as conn: conn.execute(text("UPDATE jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=:id"),{'id':job_id})
     assert apply_work(pg,job_id,old_token,football_game(row)) is False
+    assert claim_next(pg,'mock-restarted-worker') is None
+    with pg.begin() as conn:
+        pending = conn.execute(text(
+            "SELECT status, due_at > clock_timestamp() FROM jobs WHERE id=:id"
+        ), {'id':job_id}).one()
+        assert tuple(pending) == ('pending', True)
+        conn.execute(text(
+            "UPDATE jobs SET due_at=clock_timestamp()-interval '1 second' WHERE id=:id"
+        ), {'id':job_id})
     new_id,new_token=claim_next(pg,'mock-restarted-worker')
     assert new_id==job_id and new_token!=old_token
     assert not renew(pg,job_id,old_token,120)
