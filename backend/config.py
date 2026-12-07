@@ -113,6 +113,18 @@ class Settings(BaseSettings):
             raise ValueError("AUTH_SECRET must contain at least 32 bytes")
         return value
 
+    @field_validator("agent_read_token")
+    @classmethod
+    def validate_agent_read_token(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value()
+        if not raw:
+            return None
+        if len(raw.encode("utf-8")) < 32 or raw.startswith("CHANGE_ME"):
+            raise ValueError("AGENT_READ_TOKEN must contain at least 32 bytes")
+        return value
+
     @field_validator("public_origin")
     @classmethod
     def validate_origin(cls, value: str) -> str:

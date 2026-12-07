@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from .sports_sources import SourceError, network_error_code, timestamp
+from .sports_sources import SourceError, network_error_code, retry_delay, timestamp
 
 
 @dataclass(frozen=True)
@@ -266,7 +266,7 @@ def discover(
                 'https://gamma-api.polymarket.com/events/keyset', params=params, timeout=20.0, follow_redirects=False
             )
             if response.status_code != 200:
-                raise SourceError('http_' + str(response.status_code))
+                raise SourceError('http_' + str(response.status_code), retry_delay(response))
             body = response.json()
         except httpx.TimeoutException as exc:
             raise SourceError('timeout') from exc

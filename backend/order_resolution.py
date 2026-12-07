@@ -91,26 +91,62 @@ _GENERIC_WORDS = frozenset(
 )
 
 
+_TAIL_STOPWORDS = _GENERIC_WORDS | frozenset(
+    {
+        'united',
+        'city',
+        'town',
+        'rovers',
+        'athletic',
+        'albion',
+        'wanderers',
+        'club',
+        'sporting',
+        'real',
+    }
+)
+
+
 def _compact(value):
     return ' '.join(unicodedata.normalize('NFKC', value).casefold().split())
 
 
-def _has_name(text, name):
-    """完整队名或队名末词命中：Gamma 常用 "Cleveland Cavaliers"，题目只写 "Cavaliers"。"""
-    if re.search(r'(?<![a-z0-9])' + re.escape(name) + r'(?![a-z0-9])', text):
-        return True
-    tail = name.split()[-1]
+def _has_full_name(text, name):
+    return bool(re.search(r'(?<![a-z0-9])' + re.escape(name) + r'(?![a-z0-9])', text))
+
+
+def _has_tail_name(text, name):
+    parts = name.split()
+    if not parts:
+        return False
+    tail = parts[-1]
     return (
         len(tail) >= 4
-        and tail not in _GENERIC_WORDS
+        and tail not in _TAIL_STOPWORDS
         and bool(re.search(r'(?<![a-z0-9])' + re.escape(tail) + r'(?![a-z0-9])', text))
     )
 
 
+def _has_name(text, name):
+    """完整队名或队名末词命中：Gamma 常用 "Cleveland Cavaliers"，题目只写 "Cavaliers"。"""
+    return _has_full_name(text, name) or _has_tail_name(text, name)
+
+
 def _team_in(text, h, a):
-    for key, name in (('home', h), ('away', a)):
-        if _has_name(text, name):
-            return key
+    h_full = _has_full_name(text, h)
+    a_full = _has_full_name(text, a)
+    if h_full != a_full:
+        return 'home' if h_full else 'away'
+    if h_full and a_full:
+        return None
+    h_parts = h.split()
+    a_parts = a.split()
+    if h_parts and a_parts and h_parts[-1] == a_parts[-1]:
+        return None
+    h_tail = _has_tail_name(text, h)
+    a_tail = _has_tail_name(text, a)
+    if h_tail != a_tail:
+        return 'home' if h_tail else 'away'
     return None
 
 

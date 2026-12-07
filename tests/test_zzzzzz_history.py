@@ -71,7 +71,10 @@ def test_all_documented_routes_exist_in_openapi():
     from backend.main import create_app
     paths=create_app().openapi()['paths']
     actual={(method.upper(),re.sub(r'\{[^}]+\}','{}',path)) for path,methods in paths.items() for method in methods if method in ('get','post','put','patch','delete')}
-    doc=Path('../API.md').read_text(encoding='utf-8')
+    root=Path(__file__).resolve().parents[1]
+    api_doc=next((candidate for candidate in (root/'API.md',root.parent/'API.md') if candidate.is_file()),None)
+    if api_doc is None:pytest.skip('API.md not present')
+    doc=api_doc.read_text(encoding='utf-8')
     documented={(method,re.sub(r'\{[^}]+\}','{}',path if path.startswith('/api/v1') else '/api/v1'+path)) for method,path in re.findall(r'`(GET|POST|PUT|PATCH|DELETE) (/[^` ]+)`',doc)}
     assert documented-actual==set()
 

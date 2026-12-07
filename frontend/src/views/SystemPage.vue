@@ -36,6 +36,7 @@ const router = useRouter(),
   audit = ref<any[]>([])
 
 const utc8 = (v: string) => {
+  if (!/^\d{2}:\d{2}$/.test(v || '')) return '无效时间'
   const [h, m] = v.split(':').map(Number)
   return String((h + 8) % 24).padStart(2, '0') + ':' + String(m).padStart(2, '0')
 }
@@ -183,7 +184,14 @@ function add(sport: 'football' | 'nba') {
   items.value.push({ sport, provider: 'polymarket', utc_time: '12:00', enabled: true })
 }
 
+const enqueueBusy = ref(false)
+let runsRevision = 0
+
 async function save() {
+  if (items.value.some(item => !/^\d{2}:\d{2}$/.test(item.utc_time || ''))) {
+    message.value = '请填写有效的同步时间（HH:MM）。'
+    return
+  }
   busy.value = true
   message.value = ''
   try {
@@ -202,6 +210,8 @@ async function save() {
 }
 
 async function enqueue(sport: 'football' | 'nba') {
+  if (enqueueBusy.value) return
+  enqueueBusy.value = true
   try {
     await api('/sync-runs', {
       method: 'POST',
@@ -212,15 +222,19 @@ async function enqueue(sport: 'football' | 'nba') {
     await load()
   } catch {
     message.value = '提交同步任务失败。'
+  } finally {
+    enqueueBusy.value = false
   }
 }
 
 async function showRuns(job: Job) {
+  const revision = ++runsRevision
   try {
     selected.value = job
-    attempts.value = (await api('/jobs/' + job.id + '/runs')).items
+    const data = await api('/jobs/' + job.id + '/runs')
+    if (revision === runsRevision) attempts.value = data.items
   } catch {
-    message.value = '任务记录加载失败。'
+    if (revision === runsRevision) message.value = '任务记录加载失败。'
   }
 }
 

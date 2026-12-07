@@ -236,9 +236,10 @@ def collect_items(db: Session, start: datetime, end: datetime) -> list[dict]:
                 TradeIntent.created_at >= start,
                 TradeIntent.created_at < end,
                 TradeIntent.side == 'BUY',
-                or_(TradeIntent.state.notin_(('rejected', 'cancelled')),
-                    (TradeIntent.external_asset_id.is_not(None)) & (TradeIntent.state == 'cancelled') &
-                    (TradeIntent.matched_size > 0)),
+                or_(
+                    TradeIntent.state.notin_(('rejected', 'cancelled')),
+                    (TradeIntent.state == 'cancelled') & (TradeIntent.matched_size > 0),
+                ),
             )
         )
     )
@@ -406,7 +407,8 @@ def calendar(db: Session, *, month: str | None = None, start=None, end=None) -> 
         if start is None or end is None or end <= start:
             raise CalendarError('时间范围无效')
         window_start, window_end = start.astimezone(TZ8), end.astimezone(TZ8)
-        first, following = calendar_day(window_start), calendar_day(window_end) + timedelta(days=1)
+        first = calendar_day(window_start)
+        following = calendar_day(window_end - timedelta(microseconds=1)) + timedelta(days=1)
         days = (following - first).days
 
     items = collect_items(db, window_start, window_end)

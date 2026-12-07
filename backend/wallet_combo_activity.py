@@ -12,10 +12,10 @@ from .scheduler import db_now, watch_game
 log = logging.getLogger(__name__)
 
 
-def pages(client, path, params):
+def pages(client, path, params, max_pages=50):
     params = dict(params, limit=100)
     seen = set()
-    while True:
+    for _ in range(max_pages):
         response = client.get('https://data-api.polymarket.com/v2/' + path, params=params)
         response.raise_for_status()
         payload = response.json()

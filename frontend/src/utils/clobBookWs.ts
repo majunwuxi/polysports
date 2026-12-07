@@ -19,6 +19,7 @@ const PING_MS = 15_000
 export function subscribeClobBook(
   assetId: string,
   onUpdate: (patch: BookSnapshotPatch) => void,
+  onDisconnect?: () => void,
 ): () => void {
   if (!assetId || typeof WebSocket === 'undefined') {
     return () => {}
@@ -107,6 +108,20 @@ export function subscribeClobBook(
     }
     ws.onerror = () => {
       // 静默降级，不干扰用户下单
+    }
+    ws.onclose = () => {
+      if (pingTimer !== null) {
+        clearInterval(pingTimer)
+        pingTimer = null
+      }
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer)
+        flushTimer = null
+      }
+      ws = null
+      if (!closed) {
+        onDisconnect?.()
+      }
     }
   } catch {
     return () => {}

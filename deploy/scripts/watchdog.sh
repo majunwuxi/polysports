@@ -16,8 +16,9 @@ LOCK_FILE=/run/lock/polysports-deploy.lock
 
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
-# 部署进行中：不要插手
-if ! flock -n "$LOCK_FILE" true 2>/dev/null; then
+# 部署进行中：全程持有锁，避免与发版并发冲突
+exec 9>"$LOCK_FILE"
+if ! flock -n 9 2>/dev/null; then
   exit 0
 fi
 
@@ -27,12 +28,25 @@ changed=0
 code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BACKEND" 2>/dev/null || echo 000)
 if [ "$code" != "200" ]; then
   state=$(systemctl is-active polysports-api.service 2>/dev/null || true)
-  log "后端探针 HTTP=$code state=$state，尝试拉起"
-  systemctl start polysports-api.service
-  sleep 5
-  code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BACKEND" 2>/dev/null || echo 000)
-  log "拉起后探针 HTTP=$code"
-  changed=1
+  if [ "$state" = "active" ]; then
+    sleep 5
+    code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BACKEND" 2>/dev/null || echo 000)
+    if [ "$code" != "200" ]; then
+      log "后端探针连续失败 HTTP=$code state=$state，尝试重启"
+      systemctl restart polysports-api.service
+      sleep 5
+      code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BACKEND" 2>/dev/null || echo 000)
+      log "重启后探针 HTTP=$code"
+      changed=1
+    fi
+  else
+    log "后端探针 HTTP=$code state=$state，尝试拉起"
+    systemctl start polysports-api.service
+    sleep 5
+    code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$BACKEND" 2>/dev/null || echo 000)
+    log "拉起后探针 HTTP=$code"
+    changed=1
+  fi
 fi
 
 # 2. worker 跟随检查

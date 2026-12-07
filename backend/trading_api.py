@@ -128,8 +128,8 @@ def limit_settings_payload(settings):
     morning = getattr(settings, 'max_morning_usd', None)
     afternoon = getattr(settings, 'max_afternoon_usd', None)
     daily = getattr(settings, 'max_daily_usd', None)
-    # 若仅通过环境变量配置了旧版 max_daily_usd 且数据库尚未保存分时段值，展示层同步回填到两个时段
-    if not hasattr(settings, 'id') and morning is None and afternoon is None and daily is not None:
+    # 若仅配置了旧版 max_daily_usd 且尚未设置分时段值，展示层同步回填到两个时段
+    if morning is None and afternoon is None and daily is not None:
         morning = daily
         afternoon = daily
     return {
@@ -517,15 +517,24 @@ def update_cancel(engine, intent_id, state, code=None, delay=None):
         if not intent or intent.cancel_state not in ('submitting', 'unknown'):
             return
         now = db_now(db)
-        intent.cancel_state = state
         intent.updated_at = now
-        if state == 'confirmed':
-            intent.state = 'cancelled'
-        intent.error_code = code
+        if intent.state in ('filled', 'rejected'):
+            if state == 'confirmed' and intent.state == 'filled':
+                intent.cancel_state = 'rejected'
+                intent.error_code = code or 'cancel_after_fill'
+            else:
+                intent.cancel_state = state
+                intent.error_code = code
+        else:
+            intent.cancel_state = state
+            if state == 'confirmed':
+                intent.state = 'cancelled'
+            intent.error_code = code
         intent.retry_after_seconds = delay
-        db.add(TradeStateEvent(id=uuid.uuid4(), intent_id=intent.id, state=intent.state, code='cancel_' + state))
-        if job and job.status in ('pending', 'done'):
+        db.add(TradeStateEvent(id=uuid.uuid4(), intent_id=intent.id, state=intent.state, code='cancel_' + intent.cancel_state))
+        if job and job.status in ('pending', 'done', 'failed'):
             job.status = 'pending'
+            job.failure_count = 0
             job.due_at = now + timedelta(seconds=30)
 
 
@@ -559,9 +568,11 @@ def cancel(request: Request, intent_id: uuid.UUID):
             try:
                 sent = True
                 result = gateway.cancel(order_id)
-                if order_id in result.canceled:
+                canceled = {str(x).lower() for x in (result.canceled or ())}
+                not_canceled = {str(x).lower() for x in (result.not_canceled or ())}
+                if order_id.lower() in canceled:
                     update_cancel(engine, intent_id, 'confirmed')
-                elif order_id in result.not_canceled:
+                elif order_id.lower() in not_canceled:
                     update_cancel(engine, intent_id, 'rejected', 'cancel_rejected')
                 else:
                     update_cancel(engine, intent_id, 'unknown', 'cancel_unknown')

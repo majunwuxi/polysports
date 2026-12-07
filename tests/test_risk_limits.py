@@ -73,6 +73,17 @@ def test_effective_period_limit_supports_independent_am_and_pm_caps():
     assert effective_period_limit(row, 'am') is None
     assert effective_period_limit(row, 'pm') == Decimal('30')
 
+    legacy_row = TradeLimitSettingsRow(
+        id=1,
+        order_limit_percent=None,
+        order_limit_floor_usd=Decimal('1'),
+        max_morning_usd=None,
+        max_afternoon_usd=None,
+        max_daily_usd=Decimal('50'),
+    )
+    assert effective_period_limit(legacy_row, 'am') == Decimal('50')
+    assert effective_period_limit(legacy_row, 'pm') == Decimal('50')
+
 
 def test_single_and_combo_reservations_share_atomic_wallet_budget(pg):  # noqa: F811
     from concurrent.futures import ThreadPoolExecutor

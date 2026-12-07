@@ -1,6 +1,6 @@
 [Unit]
 Description=PolySports FastAPI
-Requires=polysports-migrate.service
+Wants=polysports-migrate.service
 After=polysports-migrate.service network-online.target
 
 [Service]

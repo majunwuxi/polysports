@@ -62,7 +62,7 @@ def binding_summary(engine, sport: str, limit: int):
         )
         rows = db.execute(query.where(ResultBindingRequest.state == 'needs_review').limit(limit + 1)).all()
         pending_rows = (
-            db.execute(query.where(ResultBindingRequest.state == 'pending')).all()
+            db.execute(query.where(ResultBindingRequest.state == 'pending').limit(limit + 1)).all()
             if grouped.get('pending')
             else []
         )

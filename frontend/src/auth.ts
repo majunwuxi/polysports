@@ -42,7 +42,9 @@ export async function login(username: string, password: string): Promise<void> {
   })
   const data = await responseData(response)
   session.authenticated = data.authenticated
+  session.username = data.username ?? username
   session.csrf = data.csrf_token
+  session.expiresAt = data.expires_at ?? ''
   restoredAt = Date.now()
 }
 

@@ -68,7 +68,7 @@ def test_combo_watchdog_confirms_pending_rows_and_rejects_stale_evidence(monkeyp
 
     class Db:
         def __init__(self):
-            self.values = iter([S(state='pending', size=Decimal('1')), job_row])
+            self.values = iter([S(state='pending', size=Decimal('1')), Decimal('0'), job_row])
 
         def scalars(self, query):
             return rows
@@ -112,7 +112,7 @@ def test_combo_failure_cap_checks_chain_before_unknown(monkeypatch):
 def test_combo_rfq_404_confirms_from_onchain_balance(monkeypatch):
     class Db:
         def __init__(self, fill, attempt):
-            self.values = iter([fill, fill, attempt])
+            self.values = iter([fill, Decimal('0'), fill, attempt])
             self.added = []
 
         def scalar(self, query):
@@ -207,3 +207,33 @@ def test_combo_reconcile_stops_after_pending_limit():
     assert '停止自动重试' in row.last_error_summary
     assert combo.state == 'unknown' and combo.error_code == 'reconcile_stale'
     assert db.added and db.added[-1].state == 'unknown'
+
+
+def test_confirm_from_chain_refuses_duplicate_when_balance_already_accounted(monkeypatch):
+    class Db:
+        def __init__(self, fill):
+            self.values = iter([fill, Decimal('10')])
+            self.added = []
+
+        def scalar(self, query):
+            return next(self.values)
+
+        def add(self, value):
+            self.added.append(value)
+
+    now = datetime.now(timezone.utc)
+    row = S(
+        id=uuid.uuid4(),
+        state='unknown',
+        direction='BUY',
+        combo_position_id='123456',
+        wallet_address='0x' + '1' * 40,
+        error_code='rfq_not_found',
+        updated_at=now,
+        tx_hash=None,
+    )
+    fill = S(state='pending', size=Decimal('5'), tx_hash=None, confirmed_at=None)
+    monkeypatch.setattr(combo_reconcile, 'combo_position_balance', lambda *args: Decimal('10'))
+    assert not _confirm_from_chain(Db(fill), row, job(), S(polygon_rpc_url=object()), now)
+    assert row.state == 'unknown'
+    assert fill.state == 'pending'

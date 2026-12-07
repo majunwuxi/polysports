@@ -15,7 +15,7 @@ async function status(wallet:Wallet){
   if(checking.value)return
   checking.value=true
   message.value='正在检查钱包状态…'
-  try{selected.value=await api('/wallets/'+wallet.id+'/status?fresh=true');message.value=''}
+  try{selected.value=await api('/wallets/'+encodeURIComponent(wallet.id)+'/status?fresh=true');message.value=''}
   catch{message.value='钱包状态不可用，请稍后重试。'}
   finally{checking.value=false}
 }

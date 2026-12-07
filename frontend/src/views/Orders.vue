@@ -2,7 +2,7 @@
 import WalletSingleMetrics from "../components/WalletSingleMetrics.vue"
 import WalletComboActivity from "../components/WalletComboActivity.vue"
 import ComboBuyMetrics from '../components/ComboBuyMetrics.vue'
-import {computed,onActivated,onMounted,ref} from 'vue'
+import {computed,onActivated,onMounted,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {formatDateTimeSeconds} from '../utils/format'
 import {session,logout,clearSession,ApiError} from '../auth'
@@ -120,10 +120,32 @@ async function load(append = false): Promise<string[] | undefined> {
     ordersBusy.value = false
   }
 }
-async function action(id:string,kind:'cancel'|'reconcile'){try{await api(kind==='cancel'?'/single-orders/'+id+'/cancel':'/trade-intents/'+id+'/reconcile',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:'{}'});pendingCancel.value=null;message.value=kind==='cancel'?'撤单请求已处理，请查看状态。':'已安排只读对账。';await load()}catch{message.value='请求结果未确认，请刷新或安排只读对账。'}}
+const actionBusy = ref(false)
+const attachBusy = ref(false)
+let fillRevision = 0
+let resolutionRevision = 0
+let candidatesRevision = 0
+let comboResolutionRevision = 0
+
+async function action(id:string,kind:'cancel'|'reconcile'){
+  if(actionBusy.value)return
+  actionBusy.value=true
+  try{
+    await api(kind==='cancel'?'/single-orders/'+id+'/cancel':'/trade-intents/'+id+'/reconcile',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:'{}'})
+    pendingCancel.value=null
+    message.value=kind==='cancel'?'撤单请求已处理，请查看状态。':'已安排只读对账。'
+    await load()
+  }catch{
+    message.value='请求结果未确认，请刷新或安排只读对账。'
+  }finally{
+    actionBusy.value=false
+  }
+}
 async function loadFills(id: string) {
+  const revision = ++fillRevision
   try {
     const data = await api('/trade-intents/' + id + '/fills')
+    if (revision !== fillRevision) return
     fillOrder.value = id
     fills.value = data.items
     fillsTruncated.value = data.truncated
@@ -131,7 +153,9 @@ async function loadFills(id: string) {
     if (order) order.last_matched_at = data.last_matched_at ?? null
     message.value = '已查询交易所成交记录。'
   } catch (e) {
-    message.value = e instanceof Error ? e.message : '成交记录查询失败。'
+    if (revision === fillRevision) {
+      message.value = e instanceof Error ? e.message : '成交记录查询失败。'
+    }
   }
 }
 const redeemKey=(kind:'single'|'combo',id:string)=>kind+':'+id
@@ -213,18 +237,56 @@ async function redeem(kind:'single'|'combo',id:string){
   finally{redeemBusy.value=null}
 }
 const resolutionOrder=ref<string|null>(null), resolution=ref<any>(null)
-async function loadResolution(id:string){try{const data=await api('/trade-intents/'+id+'/resolution');resolution.value=data;resolutionOrder.value=id;if(data?.state==='resolved'){const row=orders.value.find((o:any)=>o.id===id);if(row){row.close_blocked=true;row.close_block_reason='市场已最终结算，不能平仓'}}}catch(e){message.value=e instanceof Error?e.message:'结算查询失败'}}
-async function findCandidates(id:string){recoveryId.value=id;candidates.value=[];attachId.value='';ack.value=false;try{const data=await api('/trade-intents/'+id+'/reconcile-candidates');candidates.value=data.items;message.value=data.truncated?'候选可能不完整，请到 Polymarket 独立核查。':'候选仅包括未完成订单；请独立核实。'}catch{message.value='候选订单查询失败，请稍后重试。'}}
-async function attach(){if(!recoveryId.value||!ack.value)return;try{await api('/trade-intents/'+recoveryId.value+'/attach-order',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:JSON.stringify({order_id:attachId.value,acknowledge_uncertainty:true})});message.value='订单编号已关联，状态仍需只读对账。';recoveryId.value=null;await load()}catch(e){message.value=e instanceof Error?e.message:'订单编号关联失败。'}}
+async function loadResolution(id:string){
+  const revision=++resolutionRevision
+  try{
+    const data=await api('/trade-intents/'+id+'/resolution')
+    if(revision!==resolutionRevision)return
+    resolution.value=data
+    resolutionOrder.value=id
+    if(data?.state==='resolved'){const row=orders.value.find((o:any)=>o.id===id);if(row){row.close_blocked=true;row.close_block_reason='市场已最终结算，不能平仓'}}
+  }catch(e){if(revision===resolutionRevision)message.value=e instanceof Error?e.message:'结算查询失败'}
+}
+async function findCandidates(id:string){
+  const revision=++candidatesRevision
+  recoveryId.value=id;candidates.value=[];attachId.value='';ack.value=false
+  try{
+    const data=await api('/trade-intents/'+id+'/reconcile-candidates')
+    if(revision!==candidatesRevision)return
+    candidates.value=data.items
+    message.value=data.truncated?'候选可能不完整，请到 Polymarket 独立核查。':'候选仅包括未完成订单；请独立核实。'
+  }catch{if(revision===candidatesRevision)message.value='候选订单查询失败，请稍后重试。'}
+}
+async function attach(){
+  if(!recoveryId.value||!ack.value||attachBusy.value)return
+  attachBusy.value=true
+  try{
+    await api('/trade-intents/'+recoveryId.value+'/attach-order',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:JSON.stringify({order_id:attachId.value,acknowledge_uncertainty:true})})
+    message.value='订单编号已关联，状态仍需只读对账。'
+    recoveryId.value=null
+    await load()
+  }catch(e){message.value=e instanceof Error?e.message:'订单编号关联失败。'}
+  finally{attachBusy.value=false}
+}
 async function signOut(){try{await logout();await router.replace('/login')}catch(e){if(e instanceof ApiError&&e.status===401){clearSession();await router.replace('/login')}else message.value='退出请求未确认，请重试。'}}
 const comboResolutionId=ref<string|null>(null),comboResolution=ref<any>(null)
-async function loadComboResolution(id:string){try{const data=await api('/combo-rfqs/'+id+'/resolution');comboResolution.value=data;comboResolutionId.value=id;if(data?.resolved_legs===data?.leg_count&&data?.leg_count>0){const row=combos.value.find((c:any)=>c.id===id);if(row){row.close_blocked=true;row.close_block_reason='各腿市场均已终态结算，不能平仓'}}}catch(e){message.value=e instanceof Error?e.message:'组合胜负核对失败'}}
+async function loadComboResolution(id:string){
+  const revision=++comboResolutionRevision
+  try{
+    const data=await api('/combo-rfqs/'+id+'/resolution')
+    if(revision!==comboResolutionRevision)return
+    comboResolution.value=data
+    comboResolutionId.value=id
+    if(data?.resolved_legs===data?.leg_count&&data?.leg_count>0){const row=combos.value.find((c:any)=>c.id===id);if(row){row.close_blocked=true;row.close_block_reason='各腿市场均已终态结算，不能平仓'}}
+  }catch(e){if(revision===comboResolutionRevision)message.value=e instanceof Error?e.message:'组合胜负核对失败'}
+}
 const buyNote=(c:any)=>({quote_rebuilt:'金额按签名报价重建，标「约」为估算值。',quote_partial:'报价字段不完整，金额待核实。',unavailable:'缺少可核实数据，金额不做猜测。'} as Record<string,string>)[c?.buy_summary?.basis]||''
 async function loadAndFocus(){
   await refreshAll()
   if(route.hash.startsWith('#trade-'))document.getElementById(route.hash.slice(1))?.scrollIntoView?.()
 }
 onMounted(loadAndFocus)
+watch(()=>route.query.state,()=>{if(activated)void loadAndFocus()})
 let activated=false
 onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
 </script>
@@ -284,12 +346,12 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
           <label :for="'attach-'+order.id">经独立核实的交易所订单 ID</label>
           <input :id="'attach-'+order.id" v-model="attachId" placeholder="0x…" maxlength="66">
           <label><input v-model="ack" type="checkbox">我已独立核实该编号属于本次订单</label>
-          <button class="text-button" :disabled="!ack || !attachId" @click="attach">关联并继续只读对账</button>
+          <button class="text-button" :disabled="!ack || !attachId || attachBusy" @click="attach">关联并继续只读对账</button>
         </div>
         <div v-if="pendingCancel===order.id">
           <p>确认向交易所撤销此订单？</p>
-          <button class="text-button" @click="pendingCancel=null">返回</button>
-          <button class="text-button" @click="action(order.id,'cancel')">确认撤单</button>
+          <button class="text-button" :disabled="actionBusy" @click="pendingCancel=null">返回</button>
+          <button class="text-button" :disabled="actionBusy" @click="action(order.id,'cancel')">确认撤单</button>
         </div>
 
         <SingleResolution v-if="resolutionOrder===order.id" :resolution="resolution" />
@@ -317,7 +379,7 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
             <span>赛果首轮轮询（计划） {{orderTime(leg.first_poll_at, '未排期')}}</span>
           </div>
         </div>
-        <p class="summary-line" :title="combo.score_reason || ''"><span>组合结果：{{comboResult(combo.by_score)}} · {{combo.judged_legs ?? 0}}/{{combo.leg_count ?? combo.legs.length}} 腿</span><span class="id-compact">{{shortId(combo.external_rfq_id)}}</span></p>
+        <p class="summary-line" :title="combo.score_reason || ''"><span>组合结果：{{comboResult(combo.by_score)}} · {{combo.judged_legs ?? 0}}/{{combo.leg_count ?? combo.legs?.length ?? 0}} 腿</span><span class="id-compact">{{shortId(combo.external_rfq_id)}}</span></p>
         <div class="order-actions">
           <button v-if="canRedeem('combo',combo.id)" class="text-button redeem-button" :disabled="redeemBusy===redeemKey('combo',combo.id)" title="整仓赎回该组合的全部可赎回份额" @click="redeem('combo',combo.id)">赎回</button>
           <span v-else-if="redeemInfo('combo',combo.id)?.state==='confirmed'" class="redeem-state">已赎回</span>

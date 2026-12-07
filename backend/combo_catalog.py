@@ -36,8 +36,15 @@ def _fetch_market_cached(market_id: str):
         if cached and cached[0] > now:
             return cached[1]
     detail = _get_public_client().get_market(id=market_id)
+    now = time.monotonic()
     with _MARKET_CACHE_LOCK:
-        _MARKET_CACHE[market_id] = (time.monotonic() + COMBO_MARKET_TTL_SECONDS, detail)
+        expired = [k for k, (exp, _) in _MARKET_CACHE.items() if exp <= now]
+        for k in expired:
+            _MARKET_CACHE.pop(k, None)
+        while len(_MARKET_CACHE) >= 500:
+            oldest = next(iter(_MARKET_CACHE))
+            _MARKET_CACHE.pop(oldest, None)
+        _MARKET_CACHE[market_id] = (now + COMBO_MARKET_TTL_SECONDS, detail)
     return detail
 
 

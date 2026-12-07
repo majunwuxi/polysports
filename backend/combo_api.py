@@ -98,9 +98,7 @@ from .models import (
     ComboEvent,
     ComboFill,
     ComboLeg,
-    ComboRFQ,
     Game,
-    Job,
     JobRun,
     RedeemRequest,
     ResultBindingRequest,
@@ -625,6 +623,10 @@ def delete_combo(request: Request, ident: uuid.UUID):
         db.execute(delete(ComboFill).where(ComboFill.rfq_id == ident))
         db.execute(delete(ComboEvent).where(ComboEvent.rfq_id == ident))
         db.execute(delete(ComboLeg).where(ComboLeg.rfq_id == ident))
+        if row.direction == 'BUY':
+            from .risk_limits import release_buy_budget
+
+            release_buy_budget(db, row.id)
         db.add(
             AuditEvent(
                 id=uuid.uuid4(),
@@ -704,12 +706,6 @@ MAX_RESOLUTION_LEGS = 20
 @router.get('/combo-rfqs/{ident}/resolution')
 def combo_resolution(request: Request, ident: uuid.UUID):
     """逐腿并列返回赛果判断与各腿底层市场的 Polymarket 终态结算，按串关全中口径汇总。"""
-    import httpx
-
-    from .combo_resolution import leg_agreement, summarize_combo
-    from .order_resolution import judge_score_detail, read_resolution
-    from .sports_sources import SourceError
-
     with Session(request.app.state.engine) as db:
         row = db.get(ComboRFQ, ident)
         if not row:

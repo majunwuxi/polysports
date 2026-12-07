@@ -187,12 +187,26 @@ def claim_next(engine, owner: str, lease_seconds: int = 120) -> tuple[uuid.UUID,
         )
         for job in expired:
             abandon_lease(db, job, now)
-            job.status = 'pending'
+            job.failure_count = (job.failure_count or 0) + 1
             job.updated_at = now
-            if job.kind == 'sync':
-                run = db.get(SyncRun, job.sync_run_id)
-                if run:
-                    run.status = 'queued'
+            if job.failure_count >= MAX_CONSECUTIVE_FAILURES:
+                job.status = 'failed'
+                job.last_error_code = 'lease_expired'
+                job.last_error_summary = f'任务连续租约过期 {job.failure_count} 次，已停止自动重试'
+                if job.kind == 'sync':
+                    run = db.get(SyncRun, job.sync_run_id)
+                    if run and run.status in ('queued', 'running'):
+                        run.status = 'failed'
+                        run.error_code = 'lease_expired'
+                        run.error_summary = job.last_error_summary
+                        run.finished_at = now
+            else:
+                job.status = 'pending'
+                job.due_at = now + timedelta(minutes=2)
+                if job.kind == 'sync':
+                    run = db.get(SyncRun, job.sync_run_id)
+                    if run:
+                        run.status = 'queued'
         db.flush()
         job = db.scalar(
             select(Job)

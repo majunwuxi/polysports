@@ -17,6 +17,7 @@ from .scheduler import db_now
 from .trading_gateway import Gateway, NoDeployClient
 
 log = logging.getLogger(__name__)
+MAX_SYNC_PAGES = 50
 
 
 class OrderSyncClient(NoDeployClient):
@@ -35,25 +36,35 @@ def discover_open(gateway, start, end, counts):
     orders = {}
     list_orders = (gateway.client.list_wallet_open_orders if gateway.wallet.wallet_type == 'DEPOSIT_WALLET'
                    else gateway.client.list_open_orders)
-    for page in list_orders():
+    for page_num, page in enumerate(list_orders(), start=1):
         for order in page.items:
             counts['open_received'] += 1
             if start <= order.created_at <= end:
-                orders[str(order.id)] = order
+                orders[str(order.id).lower()] = order
+        if page_num >= MAX_SYNC_PAGES:
+            counts['open_page_cap_reached'] += 1
+            break
     return orders
 
 
 def discover_history(gateway, address, start, end, tracked, orders, counts):
-    ids = set(tracked)
-    for page in gateway.client.list_account_trades(after=str(int(start.timestamp()))):
+    ids = {str(ident).lower() for ident in tracked if ident}
+    for page_num, page in enumerate(gateway.client.list_account_trades(after=str(int(start.timestamp()))), start=1):
         for trade in page.items:
             counts['trades_received'] += 1
             if not start <= trade.matched_at <= end:
                 continue
             if trade.trader_side == 'TAKER':
-                ids.add(str(trade.taker_order_id))
+                ids.add(str(trade.taker_order_id).lower())
             if trade.trader_side == 'MAKER':
-                ids.update(str(row.order_id) for row in trade.maker_orders if row.maker_address.lower() == address)
+                ids.update(
+                    str(row.order_id).lower()
+                    for row in trade.maker_orders
+                    if row.maker_address.lower() == address
+                )
+        if page_num >= MAX_SYNC_PAGES:
+            counts['history_page_cap_reached'] += 1
+            break
     counts['history_ids'] = len(ids)
     for ident in ids - orders.keys():
         try:
@@ -65,7 +76,7 @@ def discover_history(gateway, address, start, end, tracked, orders, counts):
 
 
 def persist(db, ident, address, order, now):
-    order_id = str(order.id)
+    order_id = str(order.id).lower()
     asset = str(order.asset_id)
     condition = str(order.condition_id).lower()
     side = str(order.side).upper()
@@ -150,15 +161,16 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
             start = now - timedelta(hours=1 if previous and previous.succeeded_at else 8)
             tracked = db.scalars(select(TradeIntent.external_order_id).where(
                 TradeIntent.wallet_id == ident, TradeIntent.external_asset_id.is_not(None),
-                TradeIntent.created_at >= start, TradeIntent.state.in_(('pending', 'partially_filled', 'unknown')),
+                TradeIntent.state.in_(('pending', 'partially_filled', 'unknown')),
             )).all()
+            tracked_set = {str(x).lower() for x in tracked if x}
             counts = Counter()
             error = None
             try:
                 with gateway_cls(settings, wallet) as gateway:
                     orders = discover_open(gateway, start, now, counts)
                     try:
-                        discover_history(gateway, address, start, now, tracked, orders, counts)
+                        discover_history(gateway, address, start, now, tracked_set, orders, counts)
                     except RequestRejectedError as exc:
                         if not 500 <= exc.status < 600:
                             raise
@@ -166,7 +178,7 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
                         log.warning('external_order_history_unavailable wallet_id=%s status=%s', ident, exc.status)
                 with db.begin_nested():
                     for order in orders.values():
-                        if start <= order.created_at <= now:
+                        if start <= order.created_at <= now or str(order.id).lower() in tracked_set:
                             counts[persist(db, ident, address, order, now)] += 1
                         else:
                             counts['outside_window'] += 1

@@ -34,7 +34,7 @@ def order_matches(intent, market, outcome, payload, order_id=None, require_time=
         original = Decimal(str(payload.original_size))
         price = Decimal(str(payload.price))
         valid = (
-            str(payload.id) == (order_id or intent.external_order_id)
+            str(payload.id).lower() == (order_id or intent.external_order_id or '').lower()
             and str(payload.asset_id) == outcome.asset_id
             and str(payload.condition_id).lower() == market.condition_id
             and str(payload.side).upper() == intent.side
@@ -101,15 +101,21 @@ def apply_reconciliation(db, job, payload, error=None):
                 retry_or_fail(db, job, now, 'stale_order_snapshot', timedelta(minutes=2))
                 return
             intent.matched_size = matched
-            if status in ('canceled', 'cancelled'):
+            if status in ('canceled', 'cancelled', 'expired', 'unmatched'):
                 intent.state = 'cancelled'
-                intent.cancel_state = 'confirmed'
-                if intent.side == 'BUY' and matched == 0:
-                    from .risk_limits import release_buy_budget
+                if status in ('canceled', 'cancelled') or intent.cancel_state in ('submitting', 'unknown'):
+                    intent.cancel_state = 'confirmed'
+                if intent.side == 'BUY':
+                    from .risk_limits import adjust_buy_budget, release_buy_budget
 
-                    release_buy_budget(db, intent.id)
+                    if matched == 0:
+                        release_buy_budget(db, intent.id)
+                    else:
+                        adjust_buy_budget(db, intent.id, matched * intent.limit_price)
             elif matched == intent.requested_size and status in ('matched', 'filled'):
                 intent.state = 'filled'
+                if intent.cancel_state in ('submitting', 'unknown'):
+                    intent.cancel_state = 'rejected'
             elif matched > 0:
                 intent.state = 'partially_filled'
             elif status in ('live', 'open', 'active', 'delayed'):

@@ -211,8 +211,8 @@ def create_app() -> FastAPI:
             response = auth.error(
                 request, 503, "SERVICE_UNAVAILABLE", "服务暂不可用，请提供请求编号 " + request_id + " 以便排查"
             )
-        if path.startswith("/api/v1/auth/") or request.headers.get('Authorization'):
-            response.headers["Cache-Control"] = "no-store"
+        if path.startswith("/api/v1/"):
+            response.headers.setdefault("Cache-Control", "no-store")
         response.headers["X-Request-ID"] = request_id
         return response
 

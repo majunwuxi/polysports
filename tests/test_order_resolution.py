@@ -203,3 +203,26 @@ def test_football_totals_require_full_time():
     assert judge_score(**football) is True
     assert judge_score(**(football|dict(outcome_label='No'))) is False
     assert judge_score(**(football|dict(provider_status='AET'))) is None
+
+
+@pytest.mark.parametrize(('home', 'away', 'question', 'spread_label', 'expected'), [
+    ('AC Milan', 'Inter Milan', 'Will Inter Milan win on 2026-05-01?', 'Inter Milan -0.5', True),
+    ('Manchester United', 'Newcastle United', 'Will Newcastle United win on 2026-05-01?', 'Newcastle United -0.5', True),
+    ('Real Madrid', 'Atletico Madrid', 'Will Atletico Madrid win on 2026-05-01?', 'Atletico Madrid -0.5', True),
+])
+def test_shared_suffix_teams_do_not_invert_away_team_resolution(home, away, question, spread_label, expected):
+    # 客队 2:1 获胜，客队 Yes 与让球 -0.5 必须判赢，绝不能因共享末词误匹配为主队。
+    assert judge_score(
+        sport='football', question=question, outcome_label='Yes',
+        home=home, away=away, home_score=1, away_score=2, provider_status='FT',
+    ) is expected
+    assert judge_score(
+        sport='football', question=f'{home} vs. {away}: Spread', outcome_label=spread_label,
+        home=home, away=away, home_score=1, away_score=2, provider_status='FT',
+    ) is expected
+    # 若题目只写共享后缀，无法区分主客队，必须拒绝猜测返回 None。
+    suffix = home.split()[-1]
+    assert judge_score(
+        sport='football', question=f'Will {suffix} win on 2026-05-01?', outcome_label='Yes',
+        home=home, away=away, home_score=1, away_score=2, provider_status='FT',
+    ) is None

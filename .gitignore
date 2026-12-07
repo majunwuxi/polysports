@@ -1,5 +1,13 @@
 /.venv/
 /.env
+/.env.*
+!.env.example
+*.pgpass
+*.dump
+*.pem
+*.key
+__pycache__/
+debug.log
 /frontend/node_modules/
 /frontend/dist/
 /frontend/coverage/

@@ -35,10 +35,9 @@ def effective_period_limit(settings, period: str) -> Decimal | None:
         value = getattr(settings, attr, None)
         if value is not None:
             return value
-        # 若两个时段字段均为 None，但旧版环境变量或测试传入了 max_daily_usd（且未显式使用分时段表行），兼容回退
+        # 若两个时段字段均为 None，但旧版环境变量或旧版数据库配置行仅设置了 max_daily_usd，兼容回退
         if (
-            not isinstance(settings, TradeLimitSettingsRow)
-            and getattr(settings, 'max_morning_usd', None) is None
+            getattr(settings, 'max_morning_usd', None) is None
             and getattr(settings, 'max_afternoon_usd', None) is None
         ):
             return getattr(settings, 'max_daily_usd', None)
@@ -124,3 +123,13 @@ def reserve_buy_budget(db, defaults, wallet_id, order_id, amount, available, now
 
 def release_buy_budget(db, order_id):
     db.execute(text('DELETE FROM trade_budget_reservations WHERE order_id = :order_id'), {'order_id': order_id})
+
+
+def adjust_buy_budget(db, order_id, amount):
+    if amount <= 0:
+        release_buy_budget(db, order_id)
+        return
+    db.execute(
+        text('UPDATE trade_budget_reservations SET amount = :amount WHERE order_id = :order_id'),
+        {'order_id': order_id, 'amount': amount},
+    )

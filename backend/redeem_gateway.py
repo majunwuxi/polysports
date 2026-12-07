@@ -98,6 +98,9 @@ class RedeemGateway(Gateway):
             outcome = handle.wait()
         except Exception as exc:
             raise RedeemUnknown(offered_hash, offered_id) from exc
+        outcome_state = str(getattr(outcome, 'state', '') or '').upper().split('.')[-1]
+        if getattr(outcome, 'status', None) == 0 or outcome_state in ('FAILED', 'INVALID', 'REVERTED', 'REJECTED'):
+            raise TradingError('redeem_failed', '链上或中继赎回交易失败')
         tx_hash = str(getattr(outcome, 'transaction_hash', None) or offered_hash or '')
         transaction_id = getattr(outcome, 'transaction_id', None) or offered_id
         if not re.fullmatch(r'0x[0-9a-fA-F]{64}', tx_hash):

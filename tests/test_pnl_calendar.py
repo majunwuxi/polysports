@@ -173,3 +173,25 @@ def test_build_month_flat_when_settled_break_even():
     entry = build_month([item(day, 'nba', '25', '25')], day, date(2026, 11, 10))[0]
     assert entry['pnl'] == '0'
     assert entry['tone'] == 'flat'
+
+
+def test_calendar_half_open_day_range_does_not_include_phantom_next_day():
+    from backend.pnl_calendar import calendar
+
+    class _EmptyMappings:
+        def mappings(self):
+            return []
+
+    class _FakeDb:
+        def scalars(self, _query):
+            return []
+
+        def execute(self, _stmt, _params=None):
+            return _EmptyMappings()
+
+    start, end = day_bounds(date(2026, 5, 1))
+    result = calendar(_FakeDb(), start=start, end=end)
+    assert result['first_day'] == '2026-05-01'
+    assert result['last_day'] == '2026-05-01'
+    assert result['day_count'] == 1
+    assert [d['day'] for d in result['days']] == ['2026-05-01']

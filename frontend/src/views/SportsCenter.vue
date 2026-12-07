@@ -274,12 +274,17 @@ async function confirmSummaryBinding(item:any,candidate:any){
   }catch(e){bindingActionError.value=e instanceof Error?e.message:'确认绑定失败，请刷新后重试。'}
   finally{bindingBusy.value=null}
 }
+const followBusy=ref<string|null>(null)
+const detailBindingBusy=ref(false)
 async function followGame(game:Game) {
+  if(followBusy.value)return
+  followBusy.value=game.id
   try {
     const data=await api('/games/'+game.id+'/watch',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:'{}'})
     message.value=data.state==='completed'?'赛事已完赛，已加入关注记录。':'已关注，赛果任务将按计划执行。'
     if(detail.value?.id===game.id) await showDetail(game)
   } catch(e) { message.value=e instanceof Error?e.message:'关注失败，请检查服务状态。' }
+  finally { followBusy.value=null }
 }
 function closeDetail(){detailRequest++;teamDialog.value?.close();editor.value=null;teamError.value='';detailDialog.value?.close();detail.value=null;liveData.value=null;binding.value=null;matchSingle.value=[];matchCombo.value=[]}
 const polySlugs=new Map<string,string>(),polyBusy=ref<string|null>(null)
@@ -295,7 +300,7 @@ async function openPolymarket(game:Game){
       if(slug)polySlugs.set(game.id,slug)
     }
     if(!slug){message.value='未找到本场比赛的 Polymarket 页面。';return}
-    window.open('https://polymarket.com/event/'+slug,'_blank','noopener,noreferrer')
+    window.open('https://polymarket.com/event/'+encodeURIComponent(slug),'_blank','noopener,noreferrer')
   }catch(e){message.value=e instanceof Error?e.message:'Polymarket 页面查询失败，请稍后重试。'}
   finally{if(polyBusy.value===game.id)polyBusy.value=null}
 }
@@ -331,7 +336,13 @@ async function showDetail(game:Game) {
   binding.value=bindingResult.status==='fulfilled'?bindingResult.value:null
   liveLoading.value=false
 }
-async function confirmBinding(id:string){if(!detail.value)return;try{binding.value=await api('/games/'+detail.value.id+'/result-binding/confirm',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:JSON.stringify({fixture_id:id})});await load();message.value='已确认赛果来源，将按计划查询。'}catch(e){message.value=e instanceof Error?e.message:'绑定失败'}}
+async function confirmBinding(id:string){
+  if(!detail.value||detailBindingBusy.value)return
+  detailBindingBusy.value=true
+  try{binding.value=await api('/games/'+detail.value.id+'/result-binding/confirm',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:JSON.stringify({fixture_id:id})});await load();message.value='已确认赛果来源，将按计划查询。'}
+  catch(e){message.value=e instanceof Error?e.message:'绑定失败'}
+  finally{detailBindingBusy.value=false}
+}
 async function selectOutcome(event:any,market:any,outcome:any,index:string|number){
   if(!detail.value||mappingBusy.value)return
   const selectionRequest=detailRequest
@@ -503,14 +514,14 @@ onDeactivated(()=>{
           <button v-if="comboCursor" class="text-button" :disabled="comboLoading" @click="loadMatchOrders('combo',detail.id,detailRequest,true)">加载更多组合订单</button>
           <RouterLink v-if="matchSingle.length || matchCombo.length" to="/orders">查看全部交易记录</RouterLink>
         </section>
-        <section v-if="binding" class="welcome-card detail"><h3>外部赛果绑定</h3><p>状态：{{binding.state}} <span v-if="binding.error_code">· {{binding.error_code}}</span></p><p v-for="candidate in binding.candidates" :key="candidate.id">{{candidate.home}} 对 {{candidate.away}} · {{formatDateTime(candidate.starts_at)}} UTC+8 · {{candidate.league || 'NBA'}} <button v-if="binding.state==='needs_review'" class="text-button" @click="confirmBinding(candidate.id)">确认绑定</button></p></section>
+        <section v-if="binding" class="welcome-card detail"><h3>外部赛果绑定</h3><p>状态：{{binding.state}} <span v-if="binding.error_code">· {{binding.error_code}}</span></p><p v-for="candidate in binding.candidates" :key="candidate.id">{{candidate.home}} 对 {{candidate.away}} · {{formatDateTime(candidate.starts_at)}} UTC+8 · {{candidate.league || 'NBA'}} <button v-if="binding.state==='needs_review'" class="text-button" :disabled="detailBindingBusy" @click="confirmBinding(candidate.id)">确认绑定</button></p></section>
         <aside v-if="detail.provider==='polymarket'" class="bet-notice"><div><strong>下单说明</strong><p>点击选项可单场下单，或点击“＋组合”加入组合单；订单确认后开始匹配外部赛果。</p></div><span>接受不等于成交</span></aside>
         <section class="market-panel" aria-label="Polymarket 市场信息"><div class="market-panel-heading"><div><p class="eyebrow">POLYMARKET</p><h3>市场信息</h3></div><span v-if="liveData" class="market-time">{{formatDateTime(liveData.observed_at)}} UTC+8 更新</span></div>
           <p class="market-caption">参考价格以查询时来源数据为准，不保证成交。<span v-if="liveData?.match_status==='candidate'"> · 球队与时间匹配的候选，尚未确认。</span></p>
           <p v-if="liveLoading" role="status" class="market-empty">正在查询市场…</p><p v-else-if="liveError" role="alert" class="market-empty">{{liveError}}</p>
           <template v-else-if="liveData">
             <p v-if="!liveData.events.length" class="market-empty">未发现可核对的 Polymarket 市场。</p>
-            <section v-for="group in marketGroups" :key="group.type" class="classified-markets"><div class="market-category-heading"><h4>{{group.label}}</h4><span>{{group.events.reduce((count:number,event:any)=>count+event.markets.length,0)}} 个市场</span></div><p v-if="!group.events.length" class="market-empty">暂无该类市场。</p><article v-for="event in group.events" :key="event.id" class="market-group"><div class="market-group-heading"><strong>{{event.title || '市场事件'}}</strong><a v-if="event.slug" :href="'https://polymarket.com/event/'+event.slug" target="_blank" rel="noopener noreferrer">在 Polymarket 查看 ↗</a></div><div class="moneyline-grid"><div v-for="market in event.markets" :key="market.id" class="market-tile"><h4>{{market.group || market.question || '市场'}}</h4><p v-if="market.group && market.question" class="market-question">{{market.question}}</p><span class="market-state">{{event.read_only ? (market.closed === false && market.accepting_orders === true ? '仅支持组合' : '仅供查看') : market.closed === true ? '已关闭' : market.accepting_orders === true ? '接收订单' : market.accepting_orders === false ? '暂不接单' : '状态未知'}}</span><div v-if="market.outcomes.length" class="outcome-list"><span v-for="(outcome,index) in market.outcomes" :key="index" class="outcome-choice"><button type="button" class="outcome-button" :disabled="mappingBusy || event.read_only || detail.provider!=='polymarket' || liveData?.match_status!=='source_identity' || market.closed!==false || market.accepting_orders!==true" @click="selectOutcome(event,market,outcome,index)">{{outcome.label}} <b>{{outcome.price === null ? '未知' : (Number(outcome.price)*100).toFixed(1)+'%'}}</b></button><button type="button" class="combo-add" :disabled="mappingBusy || detail.provider!=='polymarket' || liveData?.match_status!=='source_identity' || market.closed!==false || market.accepting_orders!==true" :aria-label="'将'+outcome.label+'加入组合'" @click="addComboOutcome(event,market,outcome,index)">＋组合</button></span></div><p v-else>选项数据暂不可用。</p></div></div></article></section>
+            <section v-for="group in marketGroups" :key="group.type" class="classified-markets"><div class="market-category-heading"><h4>{{group.label}}</h4><span>{{group.events.reduce((count:number,event:any)=>count+event.markets.length,0)}} 个市场</span></div><p v-if="!group.events.length" class="market-empty">暂无该类市场。</p><article v-for="event in group.events" :key="event.id" class="market-group"><div class="market-group-heading"><strong>{{event.title || '市场事件'}}</strong><a v-if="event.slug" :href="'https://polymarket.com/event/'+encodeURIComponent(event.slug)" target="_blank" rel="noopener noreferrer">在 Polymarket 查看 ↗</a></div><div class="moneyline-grid"><div v-for="market in event.markets" :key="market.id" class="market-tile"><h4>{{market.group || market.question || '市场'}}</h4><p v-if="market.group && market.question" class="market-question">{{market.question}}</p><span class="market-state">{{event.read_only ? (market.closed === false && market.accepting_orders === true ? '仅支持组合' : '仅供查看') : market.closed === true ? '已关闭' : market.accepting_orders === true ? '接收订单' : market.accepting_orders === false ? '暂不接单' : '状态未知'}}</span><div v-if="market.outcomes.length" class="outcome-list"><span v-for="(outcome,index) in market.outcomes" :key="index" class="outcome-choice"><button type="button" class="outcome-button" :disabled="mappingBusy || event.read_only || detail.provider!=='polymarket' || liveData?.match_status!=='source_identity' || market.closed!==false || market.accepting_orders!==true" @click="selectOutcome(event,market,outcome,index)">{{outcome.label}} <b>{{outcome.price === null ? '未知' : (Number(outcome.price)*100).toFixed(1)+'%'}}</b></button><button type="button" class="combo-add" :disabled="mappingBusy || detail.provider!=='polymarket' || liveData?.match_status!=='source_identity' || market.closed!==false || market.accepting_orders!==true" :aria-label="'将'+outcome.label+'加入组合'" @click="addComboOutcome(event,market,outcome,index)">＋组合</button></span></div><p v-else>选项数据暂不可用。</p></div></div></article></section>
           </template>
         </section>
 <details class="match-history"><summary>赛事来源与变更记录</summary><p v-if="detail.watch">关注状态：{{detail.watch.state}}<span v-if="detail.watch.next_due_at"> · 下次查询：{{formatDateTime(detail.watch.next_due_at)}} UTC+8</span></p><p v-if="!detail.recent_revisions.length">暂无变更记录</p><p v-for="(revision,index) in detail.recent_revisions" :key="index">{{formatDateTime(revision.observed_at)}} · {{revision.old_status}} → {{revision.new_status}}<span v-if="revision.old_starts_at !== revision.new_starts_at"> · 时间已调整</span></p></details>

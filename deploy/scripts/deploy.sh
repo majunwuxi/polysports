@@ -60,6 +60,10 @@ log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 die() { log "ERROR: $*"; exit 1; }
 
 require_root() { [ "$(id -u)" -eq 0 ] || die "请用 root 或 sudo 运行"; }
+validate_domain() {
+  [ -n "$DOMAIN" ] || die "无法确定域名，请设置 POLYSPORTS_DOMAIN"
+  [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "域名格式无效：$DOMAIN"
+}
 
 # ---------------------------------------------------------------- 健康检查
 http_code() { curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || echo 000; }
@@ -168,13 +172,13 @@ trap 'on_error $? $LINENO' ERR
 MODE=${1:-deploy}
 
 if [ "$MODE" = "check" ]; then
-  [ -n "$DOMAIN" ] || die "无法确定域名，请设置 POLYSPORTS_DOMAIN"
+  validate_domain
   check_health 1
   exit $?
 fi
 
 require_root
-[ -n "$DOMAIN" ] || die "无法确定域名，请设置 POLYSPORTS_DOMAIN"
+validate_domain
 [ -d "$APP_DIR" ] || die "找不到 $APP_DIR"
 [ -x "$UV_BIN" ] || die "找不到 $UV_BIN"
 
@@ -261,8 +265,8 @@ cp -a "$NGINX_SITE" "$NGINX_BACKUP"
 install -m 0644 "$NGINX_TEMPLATE" "$NGINX_SITE"
 sed -i "s/sports\.example\.com/$DOMAIN/g" "$NGINX_SITE"
 
-if ! nginx -t >/tmp/nginx-test.log 2>&1; then
-  cat /tmp/nginx-test.log
+if ! nginx_out=$(nginx -t 2>&1); then
+  printf '%s\n' "$nginx_out"
   cp -a "$NGINX_BACKUP" "$NGINX_SITE"
   NGINX_BACKUP=""
   die "nginx 配置校验失败，已自动还原旧配置（未 reload，线上不受影响）"
@@ -286,7 +290,12 @@ SWAP_START=$(date +%s)
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   # 静态资源先切换：nginx 直接读目录，无需停服
   rm -rf "$DIST_OLD"
-  if [ -d "$DIST_LIVE" ]; then mv "$DIST_LIVE" "$DIST_OLD"; else mkdir -p "$DIST_OLD"; fi
+  if [ -d "$DIST_LIVE" ]; then
+    mv "$DIST_LIVE" "$DIST_OLD"
+    DIST_SWAPPED=1
+  else
+    mkdir -p "$DIST_OLD"
+  fi
   mv "$DIST_NEXT" "$DIST_LIVE"
   DIST_SWAPPED=1
   log "前端产物已原子切换"

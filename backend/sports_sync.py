@@ -118,16 +118,19 @@ def upsert_game(db: Session, source: SourceGame, run_id: uuid.UUID | None, *, re
 def upsert_polymarket_game(db: Session, source, run_id: uuid.UUID | None, sport: str = 'football') -> None:
     from .sports_sources import SourceTeam
 
-    existing = db.scalar(select(Game).where(Game.provider == 'polymarket', Game.external_id == source.game_id))
+    existing = db.scalar(
+        select(Game).where(Game.provider == 'polymarket', Game.external_id == source.game_id).with_for_update()
+    )
     # 发现数据仅提供赛程；不能覆盖已有赛果或将市场状态当作赛果。
     status = existing.status if existing else 'scheduled'
+    provider_status = (existing.provider_status or 'market_discovered') if existing else 'market_discovered'
     game = SourceGame(
         'polymarket',
         sport,
         source.game_id,
         source.starts_at,
         status,
-        'market_discovered',
+        provider_status,
         SourceTeam(source.home.source_id, source.home.name, source.home.logo_url),
         SourceTeam(source.away.source_id, source.away.name, source.away.logo_url),
         source.competition_id if sport == 'football' else None,

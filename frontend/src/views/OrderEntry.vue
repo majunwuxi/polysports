@@ -20,13 +20,18 @@ const refreshing=ref(false)
 const priceChange=ref('')
 async function refreshBook(){
   if(refreshing.value||busy.value)return
+  const expectedOutcome=outcomeId.value,rev=loadRevision
   refreshing.value=true
   try{
-    book.value=await api('/outcomes/'+outcomeId.value+'/book')
+    const nextBook=await api('/outcomes/'+encodeURIComponent(String(expectedOutcome))+'/book')
+    if(outcomeId.value!==expectedOutcome||rev!==loadRevision)return
+    book.value=nextBook
     message.value=''
   }catch(e){
-    book.value=null
-    message.value=e instanceof Error?e.message:'盘口刷新失败'
+    if(outcomeId.value===expectedOutcome&&rev===loadRevision){
+      book.value=null
+      message.value=e instanceof Error?e.message:'盘口刷新失败'
+    }
   }finally{refreshing.value=false}
 }
 const menuOpen=ref(false),wallets=ref<any[]>([]),wallet=ref('')
@@ -140,7 +145,11 @@ async function load(){
   }
   const link=linkId.value,outcome=outcomeId.value
   try{
-    const [w,b,c]=await Promise.all([api('/wallets'),api('/outcomes/'+outcome+'/book'),api('/order-context/'+link+'/'+outcome)])
+    const [w,b,c]=await Promise.all([
+      api('/wallets'),
+      api('/outcomes/'+encodeURIComponent(String(outcome))+'/book'),
+      api('/order-context/'+encodeURIComponent(String(link))+'/'+encodeURIComponent(String(outcome))),
+    ])
     if(generation!==loadRevision)return
     wallets.value=w.items;book.value=b;context.value=c
     if(wallets.value.length)wallet.value=wallets.value[0].id
@@ -158,7 +167,8 @@ async function submit(){
       order_type:'FOK',parent_trade_id:String(route.query.close)}
     :{wallet_id:wallet.value,market_link_id:linkId.value,outcome_id:outcomeId.value,
       side:side.value,limit_price:price.value,size:orderSize.value}
-  if(!draft.wallet_id||!draft.limit_price||!draft.size){message.value='请核对钱包、限价与份额后再下单。';return}
+  const p=Number(draft.limit_price),s=Number(draft.size)
+  if(!draft.wallet_id||!draft.limit_price||!draft.size||!Number.isFinite(p)||!Number.isFinite(s)||p<=0||p>=1||s<=0){message.value='请核对钱包、限价与份额后再下单。';return}
   busy.value=true;message.value='';lookupNote.value=''
   const key=crypto.randomUUID()
   pending.value={key,wallet_id:draft.wallet_id,at:Date.now()}
@@ -213,12 +223,15 @@ async function lookup(){
     }
   }finally{lookupBusy.value=false}
 }
+const reconcileBusy=ref(false)
 async function reconcile(){
-  if(!result.value?.id)return
+  if(!result.value?.id||reconcileBusy.value)return
+  reconcileBusy.value=true
   try{
     await api('/trade-intents/'+result.value.id+'/reconcile',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:'{}'})
     message.value='已重新安排对账，请稍后按原键查询。'
   }catch(e){message.value=e instanceof Error?e.message:'重新安排对账失败。'}
+  finally{reconcileBusy.value=false}
 }
 function clearPending(){
   if(!clearAcknowledged.value)return
@@ -242,19 +255,22 @@ watch(bookAssetId,(assetId)=>{
   if(!assetId)return
   stopBookWs=subscribeClobBook(assetId,(patch)=>{
     if(book.value && book.value.asset_id===assetId){
-      book.value={...book.value,bids:patch.bids,asks:patch.asks}
+      book.value={...book.value,bids:patch.bids,asks:patch.asks,observed_at:new Date().toISOString()}
     }
   })
 })
 onMounted(()=>{
-  const reference=props.selection?.reference ?? route.query.reference
-  if(!closing.value&&typeof reference==='string'&&/^(?:0?\.\d{1,18})$/.test(reference)&&Number(reference)>0&&Number(reference)<1)price.value=reference
   void restorePending()
 })
 onUnmounted(()=>{
   if(stopBookWs){stopBookWs();stopBookWs=null}
 })
-watch(()=>[linkId.value,outcomeId.value,closing.value],()=>{context.value=null;book.value=null;result.value=null;load()},{immediate:true})
+watch(()=>[linkId.value,outcomeId.value,closing.value],()=>{
+  context.value=null;book.value=null;result.value=null;priceChange.value='';budgetTouched.value=false;size.value=''
+  const reference=props.selection?.reference ?? route.query.reference
+  price.value=!closing.value&&typeof reference==='string'&&/^(?:0?\.\d{1,18})$/.test(reference)&&Number(reference)>0&&Number(reference)<1?reference:''
+  load()
+},{immediate:true})
 </script>
 
 <template>

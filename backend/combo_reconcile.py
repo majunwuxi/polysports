@@ -1,8 +1,9 @@
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 
 from polymarket import RequestRejectedError
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from .close_policy import score_verified_clause
@@ -42,6 +43,24 @@ def fetch_combo(engine, ident, settings, gateway_cls=ComboGateway):
         raise
 
 
+def _confirmed_unclosed_size(db, wallet_address, combo_position_id, exclude_rfq_id=None):
+    query = (
+        select(func.coalesce(func.sum(ComboFill.size), 0))
+        .join(ComboRFQ, ComboRFQ.id == ComboFill.rfq_id)
+        .where(
+            ComboRFQ.wallet_address == wallet_address,
+            ComboRFQ.combo_position_id == combo_position_id,
+            ComboRFQ.direction == 'BUY',
+            ComboRFQ.state == 'confirmed',
+            ComboRFQ.position_closed_at.is_(None),
+            ComboFill.state == 'confirmed',
+        )
+    )
+    if exclude_rfq_id is not None:
+        query = query.where(ComboRFQ.id != exclude_rfq_id)
+    return Decimal(str(db.scalar(query) or 0))
+
+
 def _confirm_from_chain(db, row, job, settings, now):
     """When the RFQ API loses the request, verify the recorded combo position on-chain."""
     if settings is None or not getattr(settings, 'polygon_rpc_url', None):
@@ -55,7 +74,10 @@ def _confirm_from_chain(db, row, job, settings, now):
         balance = combo_position_balance(settings, row.wallet_address, row.combo_position_id)
     except TradingError:
         return False
-    if balance < fill.size:
+    available = balance - _confirmed_unclosed_size(
+        db, row.wallet_address, row.combo_position_id, exclude_rfq_id=row.id
+    )
+    if available < fill.size:
         return False
     _confirm_position(db, row, now)
     if job is not None:
@@ -151,6 +173,7 @@ def fetch_combo_watchdog(engine, settings, limit=20):
 def apply_combo_watchdog(db, now, evidence):
     """Apply only observations whose local position and eligibility still match."""
     counts = {'scanned': len(evidence.get(False, {})), 'confirmed': 0, 'closed': 0}
+    remaining_balance = {}
     for confirmed, observations in evidence.items():
         if not observations:
             continue
@@ -170,8 +193,16 @@ def apply_combo_watchdog(db, now, evidence):
             if balance is None:
                 continue
             fill = db.scalar(select(ComboFill).where(ComboFill.rfq_id == row.id).with_for_update())
-            if not fill or fill.state != 'pending' or fill.size <= 0 or balance < fill.size:
+            if not fill or fill.state != 'pending' or fill.size <= 0:
                 continue
+            key = (row.wallet_address, row.combo_position_id)
+            if key not in remaining_balance:
+                remaining_balance[key] = balance - _confirmed_unclosed_size(
+                    db, row.wallet_address, row.combo_position_id
+                )
+            if remaining_balance[key] < fill.size:
+                continue
+            remaining_balance[key] -= fill.size
             _confirm_position(db, row, now)
             counts['confirmed'] += 1
             job = db.scalar(select(Job).where(Job.combo_rfq_id == row.id).with_for_update(skip_locked=True))
@@ -272,6 +303,11 @@ def apply_combo(db, job, payload, error=None, settings=None):
                 db.add(ComboEvent(id=uuid.uuid4(), rfq_id=row.id, state='unknown', code='reconcile_failed'))
     elif row.state in ('confirmed', 'failed', 'expired', 'rejected'):
         finish_attempt(db, job, now, 'succeeded')
+        job.status = 'done'
+    elif row.state == 'unknown' and not row.external_rfq_id:
+        code = row.error_code or 'request_unknown'
+        record(db, row, 'failed', code)
+        finish_attempt(db, job, now, 'failed', code)
         job.status = 'done'
     else:
         next_failures = (job.failure_count or 0) + 1

@@ -348,6 +348,15 @@ def request_quote(engine, settings, body, key, gateway_cls=ComboGateway, catalog
                         timer = threading.Timer(delay, expire_cached_quote, args=(ident, row.quote_id))
                         timer.daemon = True
                         timer.start()
+            except TradingError as exc:
+                with Session(engine) as tx, tx.begin():
+                    job = tx.scalar(select(Job).where(Job.combo_rfq_id == ident).with_for_update())
+                    row = tx.scalar(select(ComboRFQ).where(ComboRFQ.id == ident).with_for_update())
+                    if row and row.state == 'requesting':
+                        record(tx, row, 'failed', exc.code)
+                        if job and job.status == 'pending':
+                            job.status = 'done'
+                raise
             except Exception as exc:
                 rejected = isinstance(exc, RequestRejectedError) and exc.status in (400, 401, 403, 429)
                 with Session(engine) as tx, tx.begin():
@@ -429,12 +438,26 @@ def accept_quote(engine, settings, ident, quote_id, gateway_cls=ComboGateway, ca
                 quantity=row.quantity,
                 now_ms=int(now.timestamp() * 1000),
             )
+            if row.parent_combo_id:
+                tx.scalar(select(ComboRFQ).where(ComboRFQ.id == row.parent_combo_id).with_for_update())
             legs = list(tx.scalars(select(ComboLeg).where(ComboLeg.rfq_id == ident)))
             for game_id in sorted({x.game_id for x in legs}, key=str):
                 tx.scalar(select(Game).where(Game.id == game_id).with_for_update())
             for leg in sorted(legs, key=lambda x: str(x.market_link_id)):
                 tx.scalar(select(MarketLink).where(MarketLink.id == leg.market_link_id).with_for_update())
             resolve_legs(tx, [(str(x.market_link_id), str(x.outcome_id)) for x in legs], closing)
+            if row.parent_combo_id:
+                origin = verify_combo_close_origin(
+                    tx,
+                    row.parent_combo_id,
+                    row.wallet_id,
+                    [(str(x.market_link_id), str(x.outcome_id)) for x in legs],
+                    row.quantity,
+                    positions,
+                    exclude_id=row.id,
+                )
+                if origin.combo_position_id is not None and row.combo_position_id != origin.combo_position_id:
+                    raise TradingError('combo_quote_mismatch', '组合平仓资产不一致')
             for game_id in sorted({x.game_id for x in legs}, key=str):
                 game = tx.get(Game, game_id)
                 if game and game.provider != 'polymarket':

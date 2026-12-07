@@ -138,9 +138,15 @@ def apply_work(
                     run.error_code = error
                     run.error_summary = '来源暂不可用'
                     run.finished_at = now
-                    finish_attempt(db, job, now, 'failed', error)
-                    job.status = 'pending'
-                    job.due_at = now + max(timedelta(minutes=10), timedelta(seconds=retry_after_seconds))
+                    if error in ('superseded_sync', 'missing_api_key', 'invalid_sport'):
+                        finish_attempt(db, job, now, 'failed', error)
+                        job.status = 'failed'
+                        job.last_error_code = error
+                        job.last_error_summary = '同步任务已终止，不再自动重试'
+                    else:
+                        retry_or_fail(
+                            db, job, now, error, max(timedelta(minutes=10), timedelta(seconds=retry_after_seconds))
+                        )
                 else:
                     games, pages, received = payload
                     db.execute(text('SELECT pg_advisory_xact_lock(hashtext(:provider))'), {'provider': run.provider})
@@ -220,12 +226,22 @@ def apply_work(
                 if watch.state != 'active' or (
                     game.status == 'finished' and game.home_score is not None and game.away_score is not None
                 ):
+                    if watch.state == 'active':
+                        watch.state = 'completed'
+                        watch.completed_at = now
+                        watch.updated_at = now
                     finish_attempt(db, job, now, 'succeeded')
                     job.status = 'done'
                 elif error:
-                    finish_attempt(db, job, now, 'failed', error)
-                    job.status = 'pending'
-                    job.due_at = now + max(interval(game.sport), timedelta(seconds=retry_after_seconds))
+                    if error == 'fixture_mismatch':
+                        finish_attempt(db, job, now, 'failed', error)
+                        job.status = 'failed'
+                        job.last_error_code = error
+                        job.last_error_summary = '赛程标识不匹配，已停止自动轮询'
+                    else:
+                        retry_or_fail(
+                            db, job, now, error, max(interval(game.sport), timedelta(seconds=retry_after_seconds))
+                        )
                 else:
                     # 严格防止错误的来源记录关联至被关注赛事。
                     if game.provider == 'polymarket':
@@ -240,10 +256,10 @@ def apply_work(
                             or payload.external_id != binding.fixture_id
                         ):
                             raise SourceError('fixture_mismatch')
-                        if payload.status == 'finished' and (payload.home_score is None or payload.away_score is None):
-                            raise SourceError('final_score_missing')
                     elif payload.provider != game.provider or payload.external_id != game.external_id:
                         raise SourceError('fixture_mismatch')
+                    if payload.status == 'finished' and (payload.home_score is None or payload.away_score is None):
+                        raise SourceError('final_score_missing')
                     old_start = game.starts_at
                     first = watch.last_checked_at is None
                     if game.provider == 'polymarket':

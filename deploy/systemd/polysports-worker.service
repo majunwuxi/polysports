@@ -1,6 +1,6 @@
 [Unit]
 Description=PolySports persistent worker
-Requires=polysports-migrate.service
+Wants=polysports-migrate.service
 After=polysports-migrate.service network-online.target
 
 [Service]

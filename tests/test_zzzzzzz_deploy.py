@@ -36,33 +36,37 @@ def test_isolated_backup_restore_and_nonempty_refusal(env,tmp_path):
     admin=create_engine(url.set(database='postgres'),isolation_level='AUTOCOMMIT')
     try:
         with admin.connect() as conn:conn.execute(text('CREATE DATABASE '+dest))
-    finally:admin.dispose()
-    password_file=tmp_path/'pgpass'
-    password_file.write_text(f'{url.host}:{url.port}:*:{url.username}:{url.password}\n',encoding='utf-8')
-    if os.name!='nt':password_file.chmod(0o600)
-    envvars=os.environ.copy()
-    envvars.update(PGHOST=url.host,PGPORT=str(url.port),PGUSER=url.username,PGDATABASE=url.database,PGPASSFILE=str(password_file),BACKUP_RETENTION_DAYS='14')
-    if bin_dir:envvars['PATH']=bin_dir+os.pathsep+envvars.get('PATH','')
-    old_backup=tmp_path/'polysports-20000101T000000Z-old.dump'
-    old_backup.write_bytes(b'old mock backup')
-    old_time=time.time()-40*24*3600
-    os.utime(old_backup,(old_time,old_time))
-    assert old_backup.exists()
-    backup=subprocess.run([bash,'deploy/scripts/backup.sh',str(tmp_path)],env=envvars,text=True,encoding="utf-8",errors="replace",capture_output=True)
-    assert backup.returncode==0,backup.stderr
-    assert not old_backup.exists()
-    files=list(tmp_path.glob('*.dump'));assert len(files)==1
-    # 已有生产记录的模拟来源库不得被恢复覆盖。
-    refused=subprocess.run([bash,'deploy/scripts/restore-empty.sh',str(files[0])],env=envvars,text=True,encoding="utf-8",errors="replace",capture_output=True)
-    assert refused.returncode!=0
-    envvars['PGDATABASE']=dest
-    restored=subprocess.run([bash,'deploy/scripts/restore-empty.sh',str(files[0])],env=envvars,text=True,encoding="utf-8",errors="replace",capture_output=True)
-    assert restored.returncode==0,restored.stderr
-    target=create_engine(url.set(database=dest))
-    try:
-        with pg.connect() as source,target.connect() as copy:
-            for table in ('games','trade_intents','jobs','alembic_version'):
-                assert source.execute(text('SELECT count(*) FROM '+table)).scalar_one()==copy.execute(text('SELECT count(*) FROM '+table)).scalar_one()
-            assert copy.execute(text('SELECT count(*) FROM trade_intents WHERE id=:id'),{'id':uuid.UUID(ident)}).scalar_one()==1
-            assert source.execute(text('SELECT version_num FROM alembic_version')).scalar_one()==copy.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
-    finally:target.dispose()
+        password_file=tmp_path/'pgpass'
+        password_file.write_text(f'{url.host}:{url.port}:*:{url.username}:{url.password}\n',encoding='utf-8')
+        if os.name!='nt':password_file.chmod(0o600)
+        envvars=os.environ.copy()
+        envvars.update(PGHOST=url.host,PGPORT=str(url.port),PGUSER=url.username,PGDATABASE=url.database,PGPASSFILE=str(password_file),BACKUP_RETENTION_DAYS='14')
+        if bin_dir:envvars['PATH']=bin_dir+os.pathsep+envvars.get('PATH','')
+        old_backup=tmp_path/'polysports-20000101T000000Z-old.dump'
+        old_backup.write_bytes(b'old mock backup')
+        old_time=time.time()-40*24*3600
+        os.utime(old_backup,(old_time,old_time))
+        assert old_backup.exists()
+        backup=subprocess.run([bash,'deploy/scripts/backup.sh',str(tmp_path)],env=envvars,text=True,encoding="utf-8",errors="replace",capture_output=True)
+        assert backup.returncode==0,backup.stderr
+        assert not old_backup.exists()
+        files=list(tmp_path.glob('*.dump'));assert len(files)==1
+        # 已有生产记录的模拟来源库不得被恢复覆盖。
+        refused=subprocess.run([bash,'deploy/scripts/restore-empty.sh',str(files[0])],env=envvars,text=True,encoding="utf-8",errors="replace",capture_output=True)
+        assert refused.returncode!=0
+        envvars['PGDATABASE']=dest
+        restored=subprocess.run([bash,'deploy/scripts/restore-empty.sh',str(files[0])],env=envvars,text=True,encoding="utf-8",errors="replace",capture_output=True)
+        assert restored.returncode==0,restored.stderr
+        target=create_engine(url.set(database=dest))
+        try:
+            with pg.connect() as source,target.connect() as copy:
+                for table in ('games','trade_intents','jobs','alembic_version'):
+                    assert source.execute(text('SELECT count(*) FROM '+table)).scalar_one()==copy.execute(text('SELECT count(*) FROM '+table)).scalar_one()
+                assert copy.execute(text('SELECT count(*) FROM trade_intents WHERE id=:id'),{'id':uuid.UUID(ident)}).scalar_one()==1
+                assert source.execute(text('SELECT version_num FROM alembic_version')).scalar_one()==copy.execute(text('SELECT version_num FROM alembic_version')).scalar_one()
+        finally:target.dispose()
+    finally:
+        try:
+            with admin.connect() as conn:conn.execute(text('DROP DATABASE IF EXISTS '+dest))
+        finally:
+            admin.dispose()

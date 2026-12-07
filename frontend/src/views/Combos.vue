@@ -60,13 +60,18 @@ const parseLegLabel = (label: any) => {
   return { matchup: String(label ?? ''), market: '', pick: '' }
 }
 
+const validPositiveDecimal = (raw: string) => {
+  const num = Number(raw)
+  return !!raw.trim() && Number.isFinite(num) && num > 0
+}
 const selectedWallet = computed(() => wallets.value.find((w: any) => w.id === wallet.value) || null)
 const canSubmit = computed(
   () =>
     !busy.value &&
+    !pending.value &&
     legs.value.length >= 2 &&
     !!wallet.value &&
-    !!quantity.value &&
+    validPositiveDecimal(quantity.value) &&
     !(
       !!route.query.close &&
       (!closeOriginal.value || closeInfo.value?.approved === false || Number(closeInfo.value?.candidate_shares) <= 0)
@@ -147,7 +152,14 @@ async function load(more = false) {
   }
 }
 
+const LOOKUP_GRACE_MS = 180_000
+const lookupBusy = ref(false)
+const reconcileBusy = ref<string | null>(null)
+const deleteBusy = ref<string | null>(null)
+
 async function reconcileCombo(id: string) {
+  if (reconcileBusy.value) return
+  reconcileBusy.value = id
   try {
     await api('/combo-rfqs/' + id + '/reconcile', {
       method: 'POST',
@@ -158,6 +170,8 @@ async function reconcileCombo(id: string) {
     await load()
   } catch (e) {
     recordsMessage.value = e instanceof Error ? e.message : '重新安排对账失败。'
+  } finally {
+    reconcileBusy.value = null
   }
 }
 
@@ -239,8 +253,9 @@ async function place() {
     for (;;) {
       const id = crypto.randomUUID()
       try {
-        localStorage.setItem(pendingKey, JSON.stringify({ key: id, wallet_id: wallet.value }))
-        pending.value = { key: id, wallet_id: wallet.value }
+        const entry = { key: id, wallet_id: wallet.value, at: Date.now() }
+        localStorage.setItem(pendingKey, JSON.stringify(entry))
+        pending.value = entry
       } catch {
         message.value = '无法保存请求标识，未发送下单请求。'
         break
@@ -299,7 +314,8 @@ async function place() {
 }
 
 async function lookup() {
-  if (!pending.value) return
+  if (!pending.value || busy.value || lookupBusy.value) return
+  lookupBusy.value = true
   try {
     const data = await api(
       '/combo-rfqs/by-key/' + pending.value.key + '?wallet_id=' + encodeURIComponent(pending.value.wallet_id),
@@ -312,12 +328,19 @@ async function lookup() {
     message.value = '已找到记录，状态：' + stateName(data.state)
   } catch (e) {
     if ((e as any)?.code === 'NOT_FOUND') {
-      localStorage.removeItem(pendingKey)
-      pending.value = null
-      message.value = '服务端已无该请求记录，本机待查标记已清除，可以重新下单。'
+      const age = typeof pending.value.at === 'number' ? Date.now() - pending.value.at : Number.POSITIVE_INFINITY
+      if (age > LOOKUP_GRACE_MS) {
+        localStorage.removeItem(pendingKey)
+        pending.value = null
+        message.value = '服务端已无该请求记录，本机待查标记已清除，可以重新下单。'
+      } else {
+        message.value = '服务端暂未查到该请求记录，请求可能仍在处理中，请稍等一两分钟后再查询。'
+      }
       return
     }
     message.value = '未能找到记录，请独立核对，不要重新下单。'
+  } finally {
+    lookupBusy.value = false
   }
 }
 
@@ -329,7 +352,8 @@ function askDelete(id: string) {
   deleteAck.value = false
 }
 async function confirmDelete(id: string) {
-  if (!deleteAck.value) return
+  if (!deleteAck.value || deleteBusy.value) return
+  deleteBusy.value = id
   try {
     await api('/combo-rfqs/' + id, {
       method: 'DELETE',
@@ -341,6 +365,8 @@ async function confirmDelete(id: string) {
     await load()
   } catch (e) {
     recordsMessage.value = e instanceof Error ? e.message : '删除失败，请刷新后重试。'
+  } finally {
+    deleteBusy.value = null
   }
 }
 function clearPending() {
@@ -730,7 +756,7 @@ onUnmounted(() => {
         <div v-if="pending" class="combo-pending-block" role="alert">
           <p>上次下单结果未确认，本次未发送新请求。请先用原请求标识查询。</p>
           <div class="combo-pending-actions">
-            <button type="button" class="combo-outline-btn" @click="lookup">查询原请求</button>
+            <button type="button" class="combo-outline-btn" :disabled="lookupBusy || busy" @click="lookup">查询原请求</button>
           </div>
           <label class="combo-check-label">
             <input v-model="ack" type="checkbox">
@@ -835,6 +861,7 @@ onUnmounted(() => {
                   v-if="row.state === 'executing' || row.state === 'unknown'"
                   type="button"
                   class="combo-action-link"
+                  :disabled="reconcileBusy === row.id"
                   @click="reconcileCombo(row.id)"
                 >
                   重新核对外部状态
@@ -857,7 +884,7 @@ onUnmounted(() => {
                 <span>我已到 Polymarket 核对，确认无此订单、无持仓</span>
               </label>
               <div class="combo-confirm-btns">
-                <button type="button" class="combo-danger-btn" :disabled="!deleteAck" @click="confirmDelete(row.id)">
+                <button type="button" class="combo-danger-btn" :disabled="!deleteAck || deleteBusy === row.id" @click="confirmDelete(row.id)">
                   确认删除
                 </button>
                 <button type="button" class="combo-outline-btn" @click="askDelete(row.id)">取消</button>
