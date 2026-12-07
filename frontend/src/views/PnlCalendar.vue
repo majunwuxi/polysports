@@ -66,7 +66,7 @@ const settledText=(entry:any)=>{
   return parts.join(' · ')
 }
 
-// 只有计入合计的投注才展示金额；盈亏待核实的投注投入与盈亏都按 0 处理，不显示数字。
+// 有可计入的投入时，即使盈亏待核实也显示金额。
 const countedAmount=(entry:any)=>entry.settled_count>0||entry.pending_count>0||Number(entry.invested)>0
 
 const selectedDay=()=>days.value.find(x=>x.day===selected.value)||null
@@ -115,7 +115,7 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
         <div>
           <p class="eyebrow">DAILY P&L</p>
           <h1>每日盈亏日历</h1>
-          <p class="muted">归日按下单时间，北京时间 12:00 至次日 11:59 记为同一天。投入含未结算；盈亏只计入已结算且金额可严格核实的投注，已结算但盘口口径无法按比分推断的标为「盈亏待核实」，仅核算可确认的返奖与盈亏。外部买入成交计入投入。金额单位 pUSD。</p>
+          <p class="muted">归日按下单时间，北京时间 12:00 至次日 11:59 记为同一天。投入含未结算；盈亏只计入已结算且金额可严格核实的投注，已结算但盘口口径无法按比分推断的标为「盈亏待核实」，仅核算可确认的返奖与盈亏。已确认的买入成本计入投入。金额单位 pUSD。</p>
         </div>
       </div>
       <p role="status" class="form-message">{{message}}</p>
@@ -149,7 +149,7 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
           >
             <b class="calendar-day">{{dayNumber(entry.day)}}</b>
             <template v-if="!entry.empty">
-              <!-- 盈亏待核实的投注不计入投入与盈亏，只保留笔数标注，避免用 0 冒充真实金额。 -->
+              <!-- 有已知成交成本时仍显示投入。 -->
               <template v-if="countedAmount(entry)">
                 <span class="calendar-line">投入 {{entry.invested}}</span>
                 <span class="calendar-line">返奖 {{entry.returned}}</span>
@@ -167,7 +167,7 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
         <p v-if="countedAmount(selectedDay()!)" class="muted">总计：投入 {{money(selectedDay()!.invested)}} · 返奖 {{money(selectedDay()!.returned)}} · 已结算盈亏 {{amount(selectedDay()!.pnl)}} pUSD</p>
         <p v-else class="muted">当日投注盈亏均待核实，投入与盈亏不计入合计。</p>
         <p v-if="selectedDay()!.unpriced_count" class="check-line tone-info">
-          当日有 {{selectedDay()!.unpriced_count}} 笔已结算但盈亏待核实：比赛已结束且赛果已确认，但该盘口口径无法按比分严格推断，只统计可核实的盈亏，外部成交成本计入投入。
+          当日有 {{selectedDay()!.unpriced_count}} 笔已结算但盈亏待核实：比赛已结束且赛果已确认，但该盘口口径无法按比分严格推断，只统计可核实的盈亏，已确认的成交成本计入投入。
         </p>
         <section v-for="group in betGroups" :key="group.key" class="market-card">
           <h3>{{group.label}}（{{selectedDay()!.bets?.[group.key]?.length ?? 0}} 笔）</h3>
@@ -201,7 +201,7 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
               <span v-if="row.pending_count"> · 待结算 {{row.pending_count}} 笔</span>
             </p>
             <p v-else>
-              盈亏待核实 {{row.unpriced_count}} 笔：只统计可核实的盈亏，外部成交成本计入投入
+              盈亏待核实 {{row.unpriced_count}} 笔：只统计可核实的盈亏，已确认的成交成本计入投入
               <span v-if="row.pending_count"> · 待结算 {{row.pending_count}} 笔</span>
             </p>
             <p v-if="row.has_estimate" class="check-line tone-info">该运动包含成交明细未齐、按限价估算的成本。</p>

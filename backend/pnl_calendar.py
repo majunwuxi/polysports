@@ -55,10 +55,10 @@ def _dec(value):
     return number if number.is_finite() else None
 
 
-def _money(value: Decimal) -> str:
+def _money(value: Decimal, step: Decimal = STEP) -> str:
     with localcontext() as context:
         context.prec = 60
-        rounded = value.quantize(STEP, rounding=ROUND_HALF_UP)
+        rounded = value.quantize(step, rounding=ROUND_HALF_UP)
     text = format(rounded, 'f')
     return (text.rstrip('0').rstrip('.') if '.' in text else text) or '0'
 
@@ -374,9 +374,8 @@ def _bucket() -> dict:
 def _add(bucket: dict, item: dict) -> None:
     state = item['state']
     if state == UNPRICED:
-        # 盈亏待核实：投入与盈亏都按 0 计入合计，只保留笔数标注。
-        # 金额无处核实，既不并入 invested，也不并入 settled_invested。
-        if item.get('imported'):
+        # 成交成本和结算结果分别核实。
+        if item.get('imported') or not item['estimated']:
             bucket['invested'] += item['cost']
             bucket['has_estimate'] |= item['estimated']
         bucket['unpriced_count'] += 1
@@ -404,7 +403,7 @@ def _public(bucket: dict) -> dict:
     # 盈亏只来自已结算且已核实盈亏的部分：返奖 − 已结算投入。
     pnl = bucket['returned'] - bucket['settled_invested']
     return {
-        'invested': _money(bucket['invested']),
+        'invested': _money(bucket['invested'], Decimal('0.000001')),
         'settled_invested': _money(bucket['settled_invested']),
         'returned': _money(bucket['returned']),
         'pnl': _money(pnl),

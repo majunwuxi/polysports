@@ -156,14 +156,15 @@ def test_build_month_unpriced_day_excludes_amounts_entirely():
 def test_build_month_unpriced_alongside_settled_keeps_amount_tone():
     day = date(2026, 11, 14)
     items = [
-        item(day, 'football', '10', '15'),
-        item(day, 'football', '6', state=UNPRICED),
+        item(day, 'football', '3.2242', '8.2242'),
+        item(day, 'football', '1.539364', state=UNPRICED),
     ]
     entry = build_month(items, day, date(2026, 11, 15))[0]
     assert entry['settled_count'] == 1
     assert entry['unpriced_count'] == 1
-    # 待核实那笔的 6 不参与任何合计，投入与盈亏只来自可核实的一笔。
-    assert entry['invested'] == '10'
+    # 成交成本计入投入，未核实的盈亏不计入。
+    assert entry['invested'] == '4.763564'
+    assert entry['settled_invested'] == '3.2242'
     assert entry['pnl'] == '5'
     assert entry['tone'] == 'profit'
 
