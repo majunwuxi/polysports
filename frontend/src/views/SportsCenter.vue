@@ -20,7 +20,7 @@ type Team = { id: string; source_name: string; name_zh: string | null; translati
 type Game = { id: string; provider: string; starts_at: string; status: string; home_team: Team; away_team: Team; home_score: number | null; away_score: number | null; league: {name:string} | null; last_synced_at:string | null; result_binding_state:string | null; result_detected_at:string | null; result_check_at:string | null; has_matched_order:boolean }
 const route=useRoute(), router=useRouter()
 const comboKey='polysports_combo_legs'
-type DraftLeg={market_link_id:string;outcome_id:string;label:string}
+type DraftLeg={market_link_id:string;outcome_id:string;label:string;reference_price?:string|null}
 function readComboDraft():DraftLeg[]{
   try{
     const stored=JSON.parse(localStorage.getItem(comboKey)||'[]')
@@ -28,6 +28,18 @@ function readComboDraft():DraftLeg[]{
   }catch{return []}
 }
 const comboDraft=ref(readComboDraft())
+const draftReferencePrice=(price:string|null|undefined)=>{if(price===null||price===undefined||price==='')return null;const n=Number(price);return Number.isFinite(n)&&n>=0&&n<=1?`${(n*100).toFixed(1)}%`:null}
+const comboReferencePrice=computed(()=>{
+  if(!comboDraft.value.length)return null
+  let product=1
+  for(const leg of comboDraft.value){
+    if(leg.reference_price===null||leg.reference_price===undefined||leg.reference_price==='')return null
+    const n=Number(leg.reference_price)
+    if(!Number.isFinite(n)||n<0||n>1)return null
+    product*=n
+  }
+  return `${(product*100).toFixed(1)}%`
+})
 const draftOpen=ref(false)
 const draftIssues=ref<Record<string,string>>({})
 let draftCheck=0
@@ -380,7 +392,7 @@ async function addComboOutcome(event:any,market:any,outcome:any,index:string|num
     const key='polysports_combo_legs';const legs=JSON.parse(localStorage.getItem(key)||'[]')
     if(!Array.isArray(legs))throw new Error('组合单数据无法读取，请先清理组合单。')
     if(legs.some((leg:any)=>leg.market_link_id===chosen.market_link_id)){message.value='该市场已有选项在组合单中，请先移除原选项。';return}
-    legs.push({...chosen,label:name(game.home_team)+' 对 '+name(game.away_team)+' · '+(market.group||market.question||'市场')+' · '+outcome.label})
+    legs.push({...chosen,label:name(game.home_team)+' 对 '+name(game.away_team)+' · '+(market.group||market.question||'市场')+' · '+outcome.label,reference_price:outcome.price??null})
     localStorage.setItem(key,JSON.stringify(legs));comboDraft.value=legs;if(draftOpen.value)void checkDraft();message.value='已加入组合，可继续选择其他比赛，或打开'
   }catch(e){message.value=e instanceof Error?e.message:'无法验证组合市场，请稍后重试。'}finally{mappingBusy.value=false}
 }
@@ -533,12 +545,16 @@ onDeactivated(()=>{
     </dialog>
     <aside v-if="comboDraft.length" class="combo-tray" aria-label="组合草稿">
       <div class="combo-tray-actions">
-        <button type="button" class="text-button" :aria-expanded="draftOpen" @click="toggleDraft">已选 {{comboDraft.length}} 腿</button>
+        <div class="combo-tray-summary">
+          <button type="button" class="text-button" :aria-expanded="draftOpen" @click="toggleDraft">已选 {{comboDraft.length}} 腿</button>
+          <span v-if="comboReferencePrice" class="combo-tray-ref">{{comboDraft.length>1?'参考组合价':'参考价'}} {{comboReferencePrice}}（仅供参考）</span>
+        </div>
         <RouterLink to="/combos">查看组合交易</RouterLink>
       </div>
       <ul v-if="draftOpen">
         <li v-for="leg in comboDraft" :key="leg.outcome_id">
           <span>{{leg.label}}</span>
+          <span v-if="draftReferencePrice(leg.reference_price)" class="combo-tray-leg-price">参考价 {{draftReferencePrice(leg.reference_price)}}</span>
           <small v-if="draftIssues[leg.outcome_id]" role="status">{{draftIssues[leg.outcome_id]}}</small>
           <button type="button" class="text-button" :aria-label="'移除 '+leg.label" @click="removeDraftLeg(leg.outcome_id)">移除</button>
         </li>

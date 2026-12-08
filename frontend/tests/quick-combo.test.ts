@@ -95,7 +95,7 @@ describe('快速组合时间窗与页面交互', () => {
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       if (url.startsWith('/api/v1/quick-combo/games?sport=football')) {
         pollRound++
-        const yesPrice = pollRound === 1 ? '0.52' : '0.61'
+        const yesPrice = pollRound === 1 ? '0.52' : pollRound === 2 ? '0.61' : '0.70'
         return Promise.resolve(
           json({
             observed_at: pollRound === 1 ? '2026-12-08T00:25:00Z' : '2026-12-08T00:26:00Z',
@@ -187,9 +187,16 @@ describe('快速组合时间窗与页面交互', () => {
         )
       }
       if (url === '/api/v1/games/g-fb-1/prepare-selection' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}'))
+        if (body.market_id === 'm-tot') {
+          return Promise.resolve(json({ market_link_id: 'link-2', outcome_id: 'out-2' }))
+        }
         return Promise.resolve(json({ market_link_id: 'link-1', outcome_id: 'out-1' }))
       }
       if (url === '/api/v1/combo-legs/link-1/out-1') {
+        return Promise.resolve(json({ accepting_orders: true }))
+      }
+      if (url === '/api/v1/combo-legs/link-2/out-2') {
         return Promise.resolve(json({ accepting_orders: true }))
       }
       return Promise.resolve(json({}))
@@ -217,11 +224,31 @@ describe('快速组合时间窗与页面交互', () => {
 
     expect(view.find('.combo-tray').exists()).toBe(true)
     expect(view.find('.combo-tray').text()).toContain('已选 1 腿')
+    expect(view.find('.combo-tray').text()).toContain('参考价 61.0%（仅供参考）')
     const saved = JSON.parse(localStorage.getItem('polysports_combo_legs') || '[]')
     expect(saved).toHaveLength(1)
     expect(saved[0].market_link_id).toBe('link-1')
     expect(saved[0].outcome_id).toBe('out-1')
     expect(saved[0].label).toBe('阿森纳 对 切尔西 · 主胜 · Yes')
+    expect(saved[0].reference_price).toBe('0.61')
+
+    // 再加入第 2 腿并展开底部明细，检查单腿参考价与参考组合价 (0.61 * 0.54 = 32.9%)
+    const overBtn = view.findAll('button.quick-combo-outcome').find(b => b.text().includes('Over'))!
+    await overBtn.trigger('click')
+    await flushPromises()
+    expect(view.find('.combo-tray').text()).toContain('已选 2 腿')
+    expect(view.find('.combo-tray').text()).toContain('参考组合价 32.9%（仅供参考）')
+
+    await view.find('.combo-tray-summary button').trigger('click')
+    await flushPromises()
+    expect(view.find('.combo-tray ul').text()).toContain('参考价 61.0%')
+    expect(view.find('.combo-tray ul').text()).toContain('参考价 54.0%')
+
+    // 下一次 60 秒静默刷新更新页面价格为 70.0% 时，底部参考价同步更新 (0.70 * 0.54 = 37.8%)
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushPromises()
+    expect(view.find('.combo-tray').text()).toContain('参考组合价 37.8%（仅供参考）')
+    expect(view.find('.combo-tray ul').text()).toContain('参考价 70.0%')
 
     // 切换到 NBA
     const nbaBtn = view.findAll('button.quick-combo-tab').find(b => b.text() === 'NBA')!

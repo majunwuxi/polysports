@@ -45,7 +45,7 @@ type QuickComboGame = {
   league: { name: string } | null
   events: LiveEvent[]
 }
-type DraftLeg = { market_link_id: string; outcome_id: string; label: string }
+type DraftLeg = { market_link_id: string; outcome_id: string; label: string; reference_price?: string | null }
 
 const COMBO_KEY = 'polysports_combo_legs'
 const REFRESH_MS = 60_000
@@ -140,6 +140,40 @@ function formatPrice(price: string | null) {
   const num = Number(price)
   return Number.isFinite(num) ? `${(num * 100).toFixed(1)}%` : '未知'
 }
+
+const livePriceByLabel = computed(() => {
+  const prices = new Map<string, string | null>()
+  for (const game of games.value) {
+    for (const event of game.events || []) {
+      for (const market of event.markets || []) {
+        for (const outcome of market.outcomes || []) {
+          prices.set(legLabel(game, market, outcome), outcome.price ?? null)
+        }
+      }
+    }
+  }
+  return prices
+})
+
+function legReferencePrice(leg: DraftLeg): string | null {
+  if (livePriceByLabel.value.has(leg.label)) {
+    return livePriceByLabel.value.get(leg.label) ?? null
+  }
+  return leg.reference_price ?? null
+}
+
+const comboReferencePrice = computed(() => {
+  if (!comboDraft.value.length) return null
+  let product = 1
+  for (const leg of comboDraft.value) {
+    const raw = legReferencePrice(leg)
+    if (raw === null || raw === '') return null
+    const num = Number(raw)
+    if (!Number.isFinite(num) || num < 0 || num > 1) return null
+    product *= num
+  }
+  return `${(product * 100).toFixed(1)}%`
+})
 
 let loadRevision = 0
 let silentBusy = false
@@ -278,7 +312,7 @@ async function addComboOutcome(
       message.value = '该市场已有选项在组合单中，请先移除原选项。'
       return
     }
-    legs.push({ ...chosen, label: legLabel(game, market, outcome) })
+    legs.push({ ...chosen, label: legLabel(game, market, outcome), reference_price: outcome.price ?? null })
     localStorage.setItem(COMBO_KEY, JSON.stringify(legs))
     comboDraft.value = legs
     if (draftOpen.value) void checkDraft()
@@ -470,14 +504,20 @@ onDeactivated(() => {
 
       <aside v-if="comboDraft.length" class="combo-tray" aria-label="组合草稿">
         <div class="combo-tray-actions">
-          <button type="button" class="text-button" :aria-expanded="draftOpen" @click="toggleDraft">
-            已选 {{ comboDraft.length }} 腿
-          </button>
+          <div class="combo-tray-summary">
+            <button type="button" class="text-button" :aria-expanded="draftOpen" @click="toggleDraft">
+              已选 {{ comboDraft.length }} 腿
+            </button>
+            <span v-if="comboReferencePrice" class="combo-tray-ref">
+              {{ comboDraft.length > 1 ? '参考组合价' : '参考价' }} {{ comboReferencePrice }}（仅供参考）
+            </span>
+          </div>
           <RouterLink to="/combos">查看组合交易</RouterLink>
         </div>
         <ul v-if="draftOpen">
           <li v-for="leg in comboDraft" :key="leg.outcome_id">
             <span>{{ leg.label }}</span>
+            <span class="combo-tray-leg-price">参考价 {{ formatPrice(legReferencePrice(leg)) }}</span>
             <small v-if="draftIssues[leg.outcome_id]" role="status">{{ draftIssues[leg.outcome_id] }}</small>
             <button
               type="button"
