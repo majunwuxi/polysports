@@ -1,0 +1,235 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import QuickCombo from '../src/views/QuickCombo.vue'
+import { session } from '../src/auth'
+import { addMinutesBeijing, defaultQuickComboWindow } from '../src/utils/quickComboTime'
+
+const json = (data: unknown, status = 200) =>
+  ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => (status >= 200 && status < 300 ? { data } : { error: { message: '模拟错误' } }),
+  }) as Response
+
+const team = (id: string, zh: string) => ({
+  id,
+  source_name: id,
+  name_zh: zh,
+  translation_status: 'verified',
+  logo_url: null,
+})
+
+const router = createRouter({
+  history: createMemoryHistory(),
+  routes: [
+    { path: '/quick-combo', component: QuickCombo },
+    { path: '/combos', component: { template: '<div>组合页</div>' } },
+  ],
+})
+
+beforeEach(async () => {
+  vi.useFakeTimers()
+  // 北京时间 2026-12-08 08:25:00 (UTC+8) = 2026-12-08T00:25:00Z
+  vi.setSystemTime(new Date('2026-12-08T00:25:00Z'))
+  session.csrf = 'mock-csrf'
+  session.username = 'mock-admin'
+  session.authenticated = true
+  localStorage.clear()
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+  await router.push('/quick-combo')
+  await router.isReady()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  localStorage.clear()
+})
+
+describe('快速组合时间窗与页面交互', () => {
+  it('默认开始时间为下一个整点，默认结束时间为开始后 80 分钟', () => {
+    const win = defaultQuickComboWindow(new Date('2026-12-08T00:25:00Z'))
+    expect(win).toEqual({
+      start: '2026-12-08T09:00',
+      end: '2026-12-08T10:20',
+    })
+    expect(addMinutesBeijing('2026-12-08T23:30', 80)).toBe('2026-12-09T00:50')
+  })
+
+  it('修改开始时间联动更新结束时间 (+80 分钟)，修改结束时间不联动开始时间', async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url.startsWith('/api/v1/quick-combo/games')) {
+        return Promise.resolve(json({ observed_at: '2026-12-08T00:25:00Z', items: [], failed_count: 0 }))
+      }
+      return Promise.resolve(json({}))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = mount(QuickCombo, { global: { plugins: [router] } })
+    await flushPromises()
+
+    const inputs = view.findAll('input[type="datetime-local"]')
+    expect((inputs[0].element as HTMLInputElement).value).toBe('2026-12-08T09:00')
+    expect((inputs[1].element as HTMLInputElement).value).toBe('2026-12-08T10:20')
+
+    // 改开始时间 -> 结束时间自动变 +80 分钟
+    await inputs[0].setValue('2026-12-08T14:00')
+    await inputs[0].trigger('change')
+    await flushPromises()
+    expect((inputs[0].element as HTMLInputElement).value).toBe('2026-12-08T14:00')
+    expect((inputs[1].element as HTMLInputElement).value).toBe('2026-12-08T15:20')
+
+    // 改结束时间 -> 开始时间不变
+    await inputs[1].setValue('2026-12-08T16:45')
+    await inputs[1].trigger('change')
+    await flushPromises()
+    expect((inputs[0].element as HTMLInputElement).value).toBe('2026-12-08T14:00')
+    expect((inputs[1].element as HTMLInputElement).value).toBe('2026-12-08T16:45')
+
+    view.unmount()
+  })
+
+  it('展示足球胜平负与大小球、支持切换 NBA、每 60 秒自动刷新价格并加入底部组合草稿', async () => {
+    let pollRound = 0
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/v1/quick-combo/games?sport=football')) {
+        pollRound++
+        const yesPrice = pollRound === 1 ? '0.52' : '0.61'
+        return Promise.resolve(
+          json({
+            observed_at: pollRound === 1 ? '2026-12-08T00:25:00Z' : '2026-12-08T00:26:00Z',
+            failed_count: 0,
+            items: [
+              {
+                id: 'g-fb-1',
+                provider: 'polymarket',
+                sport: 'football',
+                starts_at: '2026-12-08T01:30:00Z',
+                status: 'scheduled',
+                home_team: team('Arsenal', '阿森纳'),
+                away_team: team('Chelsea', '切尔西'),
+                league: { name: '英超' },
+                events: [
+                  {
+                    id: 'ev-1',
+                    title: 'Arsenal vs Chelsea',
+                    slug: 'arsenal-chelsea',
+                    markets: [
+                      {
+                        id: 'm-ml',
+                        group: '主胜',
+                        question: 'Arsenal win?',
+                        type: 'moneyline',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [
+                          { label: 'Yes', price: yesPrice },
+                          { label: 'No', price: '0.48' },
+                        ],
+                      },
+                      {
+                        id: 'm-tot',
+                        group: 'O/U 2.5',
+                        question: 'Over/Under 2.5',
+                        type: 'totals',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [
+                          { label: 'Over', price: '0.54' },
+                          { label: 'Under', price: '0.46' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      }
+      if (url.startsWith('/api/v1/quick-combo/games?sport=nba')) {
+        return Promise.resolve(
+          json({
+            observed_at: '2026-12-08T00:26:00Z',
+            failed_count: 0,
+            items: [
+              {
+                id: 'g-nba-1',
+                provider: 'polymarket',
+                sport: 'nba',
+                starts_at: '2026-12-08T01:40:00Z',
+                status: 'scheduled',
+                home_team: team('Lakers', '湖人'),
+                away_team: team('Celtics', '凯尔特人'),
+                league: { name: 'NBA' },
+                events: [
+                  {
+                    id: 'ev-nba',
+                    title: 'Lakers vs Celtics',
+                    slug: 'lakers-celtics',
+                    markets: [
+                      {
+                        id: 'm-nba-ml',
+                        group: '独赢',
+                        question: 'Lakers vs Celtics',
+                        type: 'moneyline',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [{ label: 'Lakers', price: '0.45' }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      }
+      if (url === '/api/v1/games/g-fb-1/prepare-selection' && init?.method === 'POST') {
+        return Promise.resolve(json({ market_link_id: 'link-1', outcome_id: 'out-1' }))
+      }
+      if (url === '/api/v1/combo-legs/link-1/out-1') {
+        return Promise.resolve(json({ accepting_orders: true }))
+      }
+      return Promise.resolve(json({}))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = mount(QuickCombo, { global: { plugins: [router] } })
+    await flushPromises()
+
+    expect(view.text()).toContain('阿森纳')
+    expect(view.text()).toContain('胜平负')
+    expect(view.text()).toContain('大小球')
+    expect(view.text()).toContain('52.0%')
+
+    // 推进 60 秒触发自动刷新
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushPromises()
+    expect(pollRound).toBe(2)
+    expect(view.text()).toContain('61.0%')
+
+    // 点击选项加入底部组合草稿
+    const yesBtn = view.findAll('button.quick-combo-outcome').find(b => b.text().includes('Yes'))!
+    await yesBtn.trigger('click')
+    await flushPromises()
+
+    expect(view.find('.combo-tray').exists()).toBe(true)
+    expect(view.find('.combo-tray').text()).toContain('已选 1 腿')
+    const saved = JSON.parse(localStorage.getItem('polysports_combo_legs') || '[]')
+    expect(saved).toHaveLength(1)
+    expect(saved[0].market_link_id).toBe('link-1')
+    expect(saved[0].outcome_id).toBe('out-1')
+    expect(saved[0].label).toBe('阿森纳 对 切尔西 · 主胜 · Yes')
+
+    // 切换到 NBA
+    const nbaBtn = view.findAll('button.quick-combo-tab').find(b => b.text() === 'NBA')!
+    await nbaBtn.trigger('click')
+    await flushPromises()
+    expect(view.text()).toContain('湖人')
+    expect(view.text()).toContain('胜负')
+
+    view.unmount()
+  })
+})

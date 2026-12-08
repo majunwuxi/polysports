@@ -9,6 +9,7 @@ const Wallets = () => import('./views/Wallets.vue')
 const Orders = () => import('./views/Orders.vue')
 const OrderEntry = () => import('./views/OrderEntry.vue')
 const Combos = () => import('./views/Combos.vue')
+const QuickCombo = () => import('./views/QuickCombo.vue')
 const History = () => import('./views/History.vue')
 const PnlCalendar = () => import('./views/PnlCalendar.vue')
 
@@ -21,6 +22,7 @@ export const router = createRouter({
     { path: '/system', component: SystemPage, meta: { requiresAuth: true } },
     { path: '/wallets', component: Wallets, meta: { requiresAuth: true } },
     { path: '/combos', component: Combos, meta: { requiresAuth: true } },
+    { path: '/quick-combo', component: QuickCombo, meta: { requiresAuth: true } },
     { path: '/history', component: History, meta: { requiresAuth: true } },
     { path: '/pnl-calendar', component: PnlCalendar, meta: { requiresAuth: true } },
     { path: '/orders', component: Orders, meta: { requiresAuth: true } },

@@ -3,11 +3,13 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from datetime import UTC, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from typing import Literal
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -18,7 +20,9 @@ from .markets import begin_refresh, refresh_game, trading_blockers, valid_link
 from .models import (
     AuditEvent,
     ComboLeg,
+    FootballDisplaySettings,
     Game,
+    League,
     MarketLink,
     MarketOutcome,
     MarketRefresh,
@@ -29,6 +33,7 @@ from .models import (
 )
 from .prefetch import objects_by_id, rows_by_attr
 from .scheduler import db_now
+from .sports_api import football_competition_options, game_data, game_prefetch
 
 router = APIRouter(prefix='/api/v1')
 logger = logging.getLogger('polysports')
@@ -36,6 +41,120 @@ logger = logging.getLogger('polysports')
 
 def ok(request, data):
     return {'data': data, 'request_id': request.state.request_id}
+
+
+@router.get('/quick-combo/games')
+def quick_combo_games(
+    request: Request,
+    sport: Literal['football', 'nba'],
+    start: datetime = Query(..., alias='from'),
+    end: datetime = Query(..., alias='to'),
+):
+    from .live_markets import fetch_live_markets
+    from .sports_sources import SourceError
+
+    if start.tzinfo is None or end.tzinfo is None or end <= start:
+        return auth.error(request, 422, 'VALIDATION_ERROR', '时间范围必须包含时区且结束时间晚于开始时间')
+    if end - start > timedelta(hours=48):
+        return auth.error(request, 422, 'VALIDATION_ERROR', '时间范围不能超过 48 小时')
+
+    with Session(request.app.state.engine) as db:
+        query = select(Game).where(
+            Game.sport == sport,
+            Game.provider == 'polymarket',
+            Game.market_available.is_(True),
+            Game.starts_at >= start,
+            Game.starts_at <= end,
+        )
+        if sport == 'football':
+            settings = db.get(FootballDisplaySettings, 1)
+            if settings and settings.competition_ids is not None:
+                options = football_competition_options()
+                league_ids = [
+                    ident
+                    for selected in settings.competition_ids
+                    if selected in options
+                    for ident in options[selected][1]
+                ]
+                query = query.where(
+                    Game.league_id.in_(
+                        select(League.id).where(League.provider == 'polymarket', League.external_id.in_(league_ids))
+                    )
+                )
+        rows = list(db.scalars(query.order_by(Game.starts_at, Game.id).limit(50)))
+        related = game_prefetch(db, rows)
+        snapshots = [
+            (
+                game_data(db, row, related),
+                row.external_id,
+                row.sport,
+                row.starts_at,
+            )
+            for row in rows
+        ]
+
+    allowed_types = frozenset({'moneyline', 'totals'})
+
+    def _filter_events(live: dict) -> list[dict]:
+        if live.get('match_status') != 'source_identity':
+            return []
+        filtered = []
+        for event in live.get('events') or []:
+            markets = [
+                market
+                for market in (event.get('markets') or [])
+                if market.get('type') in allowed_types
+                and market.get('closed') is False
+                and market.get('accepting_orders') is True
+                and bool(market.get('outcomes'))
+            ]
+            if markets:
+                filtered.append({**event, 'markets': markets})
+        return filtered
+
+    def _fetch_one(snapshot):
+        info, source_id, game_sport, starts_at = snapshot
+        home_name = info['home_team']['source_name']
+        away_name = info['away_team']['source_name']
+        try:
+            live = fetch_live_markets(
+                request.app.state.market_client,
+                source_id=source_id,
+                sport=game_sport,
+                starts_at=starts_at,
+                home=home_name,
+                away=away_name,
+            )
+            return info, _filter_events(live), None
+        except SourceError as exc:
+            logger.warning(
+                'quick_combo_live_markets_failed request_id=%s game_id=%s source_id=%s reason=%s',
+                request.state.request_id, info['id'], source_id, exc.code,
+            )
+            return info, None, exc.code
+
+    results = []
+    if snapshots:
+        with ThreadPoolExecutor(max_workers=min(6, len(snapshots))) as pool:
+            results = list(pool.map(_fetch_one, snapshots))
+
+    items = []
+    failed_count = 0
+    for info, events, err in results:
+        if err is not None:
+            failed_count += 1
+            continue
+        if events:
+            items.append({**info, 'events': events})
+
+    return ok(
+        request,
+        {
+            'observed_at': datetime.now(UTC).isoformat(),
+            'items': items,
+            'failed_count': failed_count,
+        },
+    )
 
 
 @router.get('/games/{game_id}/live-markets')
