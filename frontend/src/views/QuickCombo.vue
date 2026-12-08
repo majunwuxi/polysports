@@ -4,6 +4,7 @@ import { api } from '../api'
 import { session } from '../auth'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
+import GameDetailDialog from '../components/GameDetailDialog.vue'
 import { useSignOut } from '../composables/useSignOut'
 import { formatDateTime, formatDateTimeSeconds } from '../utils/format'
 import { addMinutesBeijing, defaultQuickComboWindow, parseBeijingInputValue } from '../utils/quickComboTime'
@@ -75,6 +76,7 @@ const menuOpen = ref(false)
 const comboDraft = ref<DraftLeg[]>(readComboDraft())
 const draftOpen = ref(false)
 const draftIssues = ref<Record<string, string>>({})
+const detailModal = ref<InstanceType<typeof GameDetailDialog> | null>(null)
 let draftCheck = 0
 
 const signOut = useSignOut(message)
@@ -329,10 +331,29 @@ async function runSilentTick() {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
   silentBusy = true
   try {
-    await load(true)
+    await Promise.all([load(true), detailModal.value?.silentRefresh() ?? Promise.resolve()])
   } finally {
     silentBusy = false
   }
+}
+
+function onMatchupClick(event: MouseEvent, game: QuickComboGame) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
+  void detailModal.value?.open(game)
+}
+
+function onDetailDraftUpdated(legs: DraftLeg[]) {
+  comboDraft.value = legs
+  if (draftOpen.value) void checkDraft()
+}
+
+function onTeamUpdated(payload: { teamId: string; name_zh: string | null }) {
+  games.value = games.value.map(game => ({
+    ...game,
+    home_team: game.home_team.id === payload.teamId ? { ...game.home_team, name_zh: payload.name_zh } : game.home_team,
+    away_team: game.away_team.id === payload.teamId ? { ...game.away_team, name_zh: payload.name_zh } : game.away_team,
+  }))
 }
 
 function startSilentPoll() {
@@ -368,6 +389,7 @@ onUnmounted(() => {
   isActive = false
   stopSilentPoll()
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  detailModal.value?.close()
 })
 onActivated(() => {
   isActive = true
@@ -386,6 +408,7 @@ onDeactivated(() => {
   isActive = false
   stopSilentPoll()
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  detailModal.value?.close()
 })
 </script>
 
@@ -467,13 +490,14 @@ onDeactivated(() => {
               <time>{{ formatDateTime(game.starts_at) }} UTC+8</time>
             </div>
             <h2 class="quick-combo-matchup">
-              <RouterLink
+              <a
+                :href="'/sports/' + game.sport + '?game=' + encodeURIComponent(game.id)"
                 class="quick-combo-matchup-link"
-                :to="{ path: '/sports/' + game.sport, query: { game: game.id } }"
-                title="打开比赛详情"
+                title="查看比赛详情"
+                @click="onMatchupClick($event, game)"
               >
                 {{ teamName(game.home_team) }} <span class="quick-combo-vs">VS</span> {{ teamName(game.away_team) }}
-              </RouterLink>
+              </a>
             </h2>
           </header>
 
@@ -541,6 +565,15 @@ onDeactivated(() => {
           </li>
         </ul>
       </aside>
+      <GameDetailDialog
+        ref="detailModal"
+        :sport="sport"
+        :combo-draft-count="comboDraft.length"
+        @open-draft="draftOpen = true; checkDraft()"
+        @combo-draft-updated="onDetailDraftUpdated"
+        @team-updated="onTeamUpdated"
+        @closed="void load(true)"
+      />
     </main>
   </div>
 </template>

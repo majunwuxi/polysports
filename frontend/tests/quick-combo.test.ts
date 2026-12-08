@@ -37,6 +37,12 @@ beforeEach(async () => {
   session.username = 'mock-admin'
   session.authenticated = true
   localStorage.clear()
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false
+  }
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
   await router.push('/quick-combo')
   await router.isReady()
@@ -264,7 +270,7 @@ describe('快速组合时间窗与页面交互', () => {
     view.unmount()
   })
 
-  it('比赛卡片队名超链接点击后跳转到对应赛事中心并携带 game 参数打开详情', async () => {
+  it('点击比赛卡片队名超链接后直接在当前页弹出比赛详情弹窗，且关闭后停留在快速组合页', async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url.startsWith('/api/v1/quick-combo/games?sport=football')) {
         return Promise.resolve(
@@ -304,6 +310,34 @@ describe('快速组合时间窗与页面交互', () => {
           }),
         )
       }
+      if (url === '/api/v1/games/g-fb-link') {
+        return Promise.resolve(
+          json({
+            id: 'g-fb-link',
+            provider: 'polymarket',
+            external_id: 'ext-fb-link',
+            sport: 'football',
+            starts_at: '2026-12-08T01:30:00Z',
+            status: 'scheduled',
+            home_team: team('AEK', '雅典AEK'),
+            away_team: team('Galatasaray', '加拉塔萨雷'),
+            home_score: null,
+            away_score: null,
+            league: { name: '欧冠' },
+            last_synced_at: '2026-12-08T00:20:00Z',
+            result_binding_state: null,
+            result_detected_at: null,
+            recent_revisions: [],
+          }),
+        )
+      }
+      if (url === '/api/v1/games/g-fb-link/live-markets') {
+        return Promise.resolve(json({ match_status: 'source_identity', observed_at: '2026-12-08T00:25:00Z', events: [] }))
+      }
+      if (url === '/api/v1/games/g-fb-link/result-binding') return Promise.resolve(json(null))
+      if (url.startsWith('/api/v1/trade-intents') || url.startsWith('/api/v1/combo-rfqs') || url.startsWith('/api/v1/wallet-combo-activity')) {
+        return Promise.resolve(json({ items: [] }))
+      }
       return Promise.resolve(json({}))
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -318,7 +352,19 @@ describe('快速组合时间窗与页面交互', () => {
 
     await link.trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/sports/football?game=g-fb-link')
+
+    expect(router.currentRoute.value.fullPath).toBe('/quick-combo')
+    const dialog = view.get('dialog.game-dialog')
+    expect((dialog.element as HTMLDialogElement).open).toBe(true)
+    expect(dialog.text()).toContain('赛事详情')
+    expect(dialog.text()).toContain('雅典AEK')
+    expect(dialog.text()).toContain('加拉塔萨雷')
+    expect(dialog.text()).toContain('本场订单')
+
+    await dialog.get('button.dialog-close').trigger('click')
+    await flushPromises()
+    expect((dialog.element as HTMLDialogElement).open).toBe(false)
+    expect(router.currentRoute.value.fullPath).toBe('/quick-combo')
 
     view.unmount()
   })
