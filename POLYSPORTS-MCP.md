@@ -21,11 +21,11 @@ uv --version
 
 ### 2. 从源码安装并注册
 
-将仓库克隆到计划长期保留的目录，例如 `C:\Tools\polymarket_web_trader`，然后安装带 MCP 依赖的锁定环境：
+将仓库克隆到计划长期保留的目录，例如 `C:\Tools\polysports`，然后安装带 MCP 依赖的锁定环境：
 
 ```powershell
-git clone https://github.com/majunwuxi/polymarket_web_trader.git C:\Tools\polymarket_web_trader
-cd C:\Tools\polymarket_web_trader\polysports
+git clone https://github.com/majunwuxi/polysports.git C:\Tools\polysports
+cd C:\Tools\polysports
 uv sync --locked --extra agent
 ```
 
@@ -39,7 +39,7 @@ uv sync --locked --extra agent
 注册 MCP（把路径替换为你的克隆位置）：
 
 ```powershell
-codex mcp add polysports -- uv --directory C:\Tools\polymarket_web_trader\polysports run --locked --extra agent python -m backend.agent_tools
+codex mcp add polysports -- uv --directory C:\Tools\polysports run --locked --extra agent python -m backend.agent_tools
 codex mcp get polysports
 ```
 
