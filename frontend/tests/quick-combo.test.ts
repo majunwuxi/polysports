@@ -259,4 +259,79 @@ describe('快速组合时间窗与页面交互', () => {
 
     view.unmount()
   })
+
+  it('已成交的选项以红底高亮 (is-filled) 且仍可加入组合草稿', async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/v1/quick-combo/games')) {
+        return Promise.resolve(
+          json({
+            observed_at: '2026-12-08T00:25:00Z',
+            failed_count: 0,
+            items: [
+              {
+                id: 'g-fb-filled',
+                provider: 'polymarket',
+                sport: 'football',
+                starts_at: '2026-12-08T01:30:00Z',
+                status: 'scheduled',
+                home_team: team('Arsenal', '阿森纳'),
+                away_team: team('Chelsea', '切尔西'),
+                league: { name: '英超' },
+                events: [
+                  {
+                    id: 'ev-1',
+                    title: 'Arsenal vs Chelsea',
+                    slug: 'arsenal-chelsea',
+                    markets: [
+                      {
+                        id: 'm-ml',
+                        group: '主胜',
+                        question: 'Arsenal win?',
+                        type: 'moneyline',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [
+                          { label: 'Yes', price: '0.55', has_filled_order: true },
+                          { label: 'No', price: '0.45', has_filled_order: false },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      }
+      if (url === '/api/v1/games/g-fb-filled/prepare-selection' && init?.method === 'POST') {
+        return Promise.resolve(json({ market_link_id: 'link-filled', outcome_id: 'out-filled' }))
+      }
+      if (url === '/api/v1/combo-legs/link-filled/out-filled') {
+        return Promise.resolve(json({ accepting_orders: true }))
+      }
+      return Promise.resolve(json({}))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = mount(QuickCombo, { global: { plugins: [router] } })
+    await flushPromises()
+
+    const buttons = view.findAll('button.quick-combo-outcome')
+    const yesBtn = buttons.find(b => b.text().includes('Yes'))!
+    const noBtn = buttons.find(b => b.text().includes('No'))!
+
+    expect(yesBtn.classes()).toContain('is-filled')
+    expect(yesBtn.attributes('title')).toBe('该选项已有成交记录')
+    expect(noBtn.classes()).not.toContain('is-filled')
+    expect(noBtn.attributes('title')).toBeUndefined()
+    expect(view.find('.quick-combo-legend-filled').text()).toBe('红底')
+
+    await yesBtn.trigger('click')
+    await flushPromises()
+    expect(yesBtn.classes()).toContain('is-filled')
+    expect(yesBtn.classes()).toContain('is-selected')
+    expect(view.find('.combo-tray').text()).toContain('已选 1 腿')
+
+    view.unmount()
+  })
 })

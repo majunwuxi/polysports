@@ -106,6 +106,146 @@ def ok(request, data):
     return {'data': data, 'request_id': request.state.request_id}
 
 
+def _filled_outcome_keys(
+    db: Session,
+    *,
+    game_ids: list[uuid.UUID],
+    source_ids: list[str],
+    condition_ids: list[str],
+    asset_ids: list[str],
+) -> tuple[set[tuple[str, int]], set[tuple[str, int]], set[str]]:
+    by_gamma_market: set[tuple[str, int]] = set()
+    by_condition: set[tuple[str, int]] = set()
+    by_asset: set[str] = set()
+
+    def _record_market_rows(rows) -> None:
+        for gamma_id, cond_id, outcome_idx, asset_id in rows:
+            if outcome_idx is None:
+                continue
+            idx = int(outcome_idx)
+            if gamma_id is not None:
+                by_gamma_market.add((str(gamma_id), idx))
+            if cond_id:
+                by_condition.add((str(cond_id).lower(), idx))
+            if asset_id:
+                by_asset.add(str(asset_id))
+
+    if game_ids:
+        single_rows = db.execute(
+            select(PolyMarket.gamma_market_id, PolyMarket.condition_id, MarketOutcome.outcome_index, MarketOutcome.asset_id)
+            .select_from(TradeIntent)
+            .join(MarketOutcome, TradeIntent.outcome_id == MarketOutcome.id)
+            .join(PolyMarket, MarketOutcome.market_id == PolyMarket.id)
+            .where(TradeIntent.game_id.in_(game_ids), TradeIntent.side == 'BUY', TradeIntent.matched_size > 0)
+            .distinct()
+        ).all()
+        _record_market_rows(single_rows)
+
+        combo_rows = db.execute(
+            select(PolyMarket.gamma_market_id, PolyMarket.condition_id, MarketOutcome.outcome_index, MarketOutcome.asset_id)
+            .select_from(ComboLeg)
+            .join(ComboRFQ, ComboRFQ.id == ComboLeg.rfq_id)
+            .join(MarketOutcome, ComboLeg.outcome_id == MarketOutcome.id)
+            .join(PolyMarket, MarketOutcome.market_id == PolyMarket.id)
+            .where(ComboLeg.game_id.in_(game_ids), ComboRFQ.direction == 'BUY', ComboRFQ.state == 'confirmed')
+            .distinct()
+        ).all()
+        _record_market_rows(combo_rows)
+
+    if asset_ids:
+        ext_rows = db.execute(
+            select(TradeIntent.external_asset_id)
+            .where(
+                TradeIntent.side == 'BUY',
+                TradeIntent.matched_size > 0,
+                TradeIntent.external_asset_id.in_(asset_ids),
+            )
+            .distinct()
+        ).all()
+        for (asset_id,) in ext_rows:
+            if asset_id:
+                by_asset.add(str(asset_id))
+
+    if source_ids or condition_ids:
+        wallet_rows = db.execute(
+            text("""
+                SELECT DISTINCT lower(leg->>'condition') AS condition_id, (leg->>'index')::int AS outcome_index
+                FROM wallet_combo_activity a
+                CROSS JOIN LATERAL jsonb_array_elements(a.legs) leg
+                WHERE a.side = 'BUY'
+                  AND leg->>'condition' IS NOT NULL
+                  AND leg->>'index' ~ '^[0-9]+$'
+                  AND (
+                    leg->>'game' = ANY(CAST(:source_ids AS text[]))
+                    OR lower(leg->>'condition') = ANY(CAST(:condition_ids AS text[]))
+                  )
+            """),
+            {'source_ids': source_ids, 'condition_ids': condition_ids},
+        ).all()
+        for cond_id, outcome_idx in wallet_rows:
+            if cond_id and outcome_idx is not None:
+                by_condition.add((str(cond_id).lower(), int(outcome_idx)))
+
+    return by_gamma_market, by_condition, by_asset
+
+
+def _annotate_quick_combo_items(
+    items_with_meta: list[tuple[uuid.UUID, str | None, dict, list[dict]]],
+    engine,
+) -> list[dict]:
+    if not items_with_meta:
+        return []
+
+    game_ids = list(dict.fromkeys(game_id for game_id, _, _, _ in items_with_meta))
+    source_ids = list(dict.fromkeys(str(src) for _, src, _, _ in items_with_meta if src))
+    condition_ids_set: set[str] = set()
+    asset_ids_set: set[str] = set()
+    for _, _, _, events in items_with_meta:
+        for event in events:
+            for market in event.get('markets') or []:
+                cond = market.get('condition_id')
+                if isinstance(cond, str) and cond:
+                    condition_ids_set.add(cond.lower())
+                for asset in market.get('asset_ids') or []:
+                    if isinstance(asset, str) and asset:
+                        asset_ids_set.add(asset)
+
+    with Session(engine) as db:
+        by_gamma_market, by_condition, by_asset = _filled_outcome_keys(
+            db,
+            game_ids=game_ids,
+            source_ids=source_ids,
+            condition_ids=sorted(condition_ids_set),
+            asset_ids=sorted(asset_ids_set),
+        )
+
+    annotated_items = []
+    for _, _, info, events in items_with_meta:
+        new_events = []
+        for event in events:
+            new_markets = []
+            for market in event.get('markets') or []:
+                market_id_str = str(market.get('id', ''))
+                cond = market.get('condition_id')
+                cond_lower = cond.lower() if isinstance(cond, str) and cond else None
+                asset_list = market.get('asset_ids') or []
+                new_outcomes = []
+                for idx, outcome in enumerate(market.get('outcomes') or []):
+                    asset = asset_list[idx] if idx < len(asset_list) else None
+                    filled = (
+                        (market_id_str, idx) in by_gamma_market
+                        or (cond_lower is not None and (cond_lower, idx) in by_condition)
+                        or (asset is not None and asset in by_asset)
+                    )
+                    new_outcomes.append({**outcome, 'has_filled_order': filled})
+                clean_market = {k: v for k, v in market.items() if k != 'asset_ids'}
+                clean_market['outcomes'] = new_outcomes
+                new_markets.append(clean_market)
+            new_events.append({**event, 'markets': new_markets})
+        annotated_items.append({**info, 'events': new_events})
+    return annotated_items
+
+
 @router.get('/quick-combo/games')
 def quick_combo_games(
     request: Request,
@@ -147,6 +287,7 @@ def quick_combo_games(
         related = game_prefetch(db, rows)
         snapshots = [
             (
+                row.id,
                 game_data(db, row, related),
                 row.external_id,
                 row.sport,
@@ -175,7 +316,7 @@ def quick_combo_games(
         return filtered
 
     def _fetch_one(snapshot):
-        info, source_id, game_sport, starts_at = snapshot
+        game_id, info, source_id, game_sport, starts_at = snapshot
         home_name = info['home_team']['source_name']
         away_name = info['away_team']['source_name']
         try:
@@ -187,24 +328,26 @@ def quick_combo_games(
                 home=home_name,
                 away=away_name,
             )
-            return info, _filter_events(live), None
+            return game_id, source_id, info, _filter_events(live), None
         except SourceError as exc:
             logger.warning(
                 'quick_combo_live_markets_failed request_id=%s game_id=%s source_id=%s reason=%s',
                 request.state.request_id, info['id'], source_id, exc.code,
             )
-            return info, None, exc.code
+            return game_id, source_id, info, None, exc.code
 
     results = list(_QUICK_COMBO_POOL.map(_fetch_one, snapshots)) if snapshots else []
 
-    items = []
+    raw_items = []
     failed_count = 0
-    for info, events, err in results:
+    for game_id, source_id, info, events, err in results:
         if err is not None:
             failed_count += 1
             continue
         if events:
-            items.append({**info, 'events': events})
+            raw_items.append((game_id, source_id, info, events))
+
+    items = _annotate_quick_combo_items(raw_items, request.app.state.engine)
 
     return ok(
         request,

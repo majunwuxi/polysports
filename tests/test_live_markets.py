@@ -121,3 +121,16 @@ def test_full_match_filter_preserves_source_events_for_three_categories():
     with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(200,json={'events':[first,second,third]}))) as client:
         data=request(client)
     assert [(row['id'],[m['type'] for m in row['markets']]) for row in data['events']]==[('1',['moneyline','totals']),('2',['spreads'])]
+
+
+def test_market_exposes_condition_id_and_asset_ids_without_changing_outcomes():
+    raw = event()
+    cond = '0x' + 'AbCd' * 16
+    raw['markets'][0]['conditionId'] = cond
+    raw['markets'][0]['clobTokenIds'] = '["111111","222222"]'
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={'events': [raw]}))) as client:
+        data = request(client)
+    market = data['events'][0]['markets'][0]
+    assert market['condition_id'] == cond.lower()
+    assert market['asset_ids'] == ['111111', '222222']
+    assert market['outcomes'] == [{'label': 'Yes', 'price': '0.42'}, {'label': 'No', 'price': '0.58'}]

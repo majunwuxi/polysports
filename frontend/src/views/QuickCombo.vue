@@ -18,7 +18,7 @@ type Team = {
   translation_status: string
   logo_url: string | null
 }
-type Outcome = { label: string; price: string | null }
+type Outcome = { label: string; price: string | null; has_filled_order?: boolean }
 type Market = {
   id: string
   question: string | null
@@ -447,6 +447,7 @@ onDeactivated(() => {
           <template v-if="observedAt">{{ formatDateTimeSeconds(observedAt) }} UTC+8 更新 · </template>
           每 60 秒自动刷新 · 共 {{ games.length }} 场可组合赛事
           <template v-if="failedCount > 0">（另有 {{ failedCount }} 场盘口暂不可用，已自动跳过）</template>
+          · <span class="quick-combo-legend-filled">红底</span>表示已有成交记录
         </p>
       </section>
 
@@ -486,7 +487,11 @@ onDeactivated(() => {
                       :key="idx"
                       type="button"
                       class="outcome-button quick-combo-outcome"
-                      :class="{ 'is-selected': isSelectedOutcome(game, entry.market, outcome) }"
+                      :class="{
+                        'is-selected': isSelectedOutcome(game, entry.market, outcome),
+                        'is-filled': Boolean(outcome.has_filled_order),
+                      }"
+                      :title="outcome.has_filled_order ? '该选项已有成交记录' : undefined"
                       :aria-pressed="isSelectedOutcome(game, entry.market, outcome)"
                       :disabled="mappingBusy"
                       @click="addComboOutcome(game, entry.event, entry.market, outcome, idx)"

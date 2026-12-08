@@ -93,7 +93,22 @@ def _market(raw):
         if not isinstance(label, str) or not label.strip() or len(label) > 300:
             raise SourceError('invalid_market')
         outcomes.append({'label': label.strip(), 'price': _price(prices[index]) if index < len(prices) else None})
-    return {
+    condition = raw.get('conditionId')
+    condition_id = (
+        condition.lower()
+        if isinstance(condition, str) and re.fullmatch(r'0x[0-9a-fA-F]{64}', condition)
+        else None
+    )
+    raw_assets = _array(
+        raw.get('clobTokenIds')
+        if raw.get('clobTokenIds') not in (None, [], '[]')
+        else raw.get('positionIds')
+    )
+    asset_ids = [
+        token if isinstance(token, str) and re.fullmatch(r'(0|[1-9][0-9]{0,77})', token) else None
+        for token in raw_assets[: len(labels)]
+    ]
+    result = {
         'id': market_id,
         'question': raw.get('question') if isinstance(raw.get('question'), str) else None,
         'group': raw.get('groupItemTitle') if isinstance(raw.get('groupItemTitle'), str) else None,
@@ -102,6 +117,11 @@ def _market(raw):
         'closed': raw.get('closed') if type(raw.get('closed')) is bool else None,
         'outcomes': outcomes,
     }
+    if condition_id is not None:
+        result['condition_id'] = condition_id
+    if any(asset_ids):
+        result['asset_ids'] = asset_ids
+    return result
 
 
 def _event_markets(raw):

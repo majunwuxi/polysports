@@ -109,6 +109,9 @@ def test_quick_combo_filters_markets_hides_empty_games_and_applies_football_disp
             seen_queries.append(query)
             return [g1, g2, g3]
 
+        def execute(self, *args, **kwargs):
+            return SimpleNamespace(all=lambda: [])
+
     monkeypatch.setattr(market_api, 'Session', SessionMock)
     monkeypatch.setattr(
         market_api,
@@ -240,6 +243,11 @@ def test_quick_combo_filters_markets_hides_empty_games_and_applies_football_disp
     item = data['items'][0]
     assert item['id'] == str(g1.id)
     assert [m['id'] for m in item['events'][0]['markets']] == ['m-ml', 'm-tot']
+    assert all(
+        outcome['has_filled_order'] is False
+        for market in item['events'][0]['markets']
+        for outcome in market['outcomes']
+    )
 
 
 def test_quick_combo_nba_preserves_ascending_order_and_excludes_candidate_match(monkeypatch):
@@ -261,6 +269,9 @@ def test_quick_combo_nba_preserves_ascending_order_and_excludes_candidate_match(
 
         def scalars(self, query):
             return [g1, g2]
+
+        def execute(self, *args, **kwargs):
+            return SimpleNamespace(all=lambda: [])
 
     monkeypatch.setattr(market_api, 'Session', SessionMock)
     monkeypatch.setattr(
@@ -316,3 +327,134 @@ def test_quick_combo_nba_preserves_ascending_order_and_excludes_candidate_match(
     data = resp['data']
     assert data['failed_count'] == 0
     assert [item['id'] for item in data['items']] == [str(g2.id)]
+
+
+def test_filled_outcome_keys_compiles_all_four_postgresql_queries():
+    executed = []
+    cond = '0x' + 'ab' * 32
+
+    class DbMock:
+        def execute(self, stmt, params=None):
+            executed.append((stmt, params))
+            sql = str(stmt.compile(dialect=postgresql.dialect()))
+            if 'FROM trade_intents' in sql and 'JOIN market_outcomes' in sql:
+                return SimpleNamespace(all=lambda: [('m-1', cond, 0, '1001')])
+            if 'FROM combo_legs' in sql:
+                return SimpleNamespace(all=lambda: [('m-2', cond, 1, '1002')])
+            if 'trade_intents.external_asset_id' in sql:
+                return SimpleNamespace(all=lambda: [('1003',)])
+            if 'wallet_combo_activity' in sql:
+                return SimpleNamespace(all=lambda: [(cond, 2)])
+            raise AssertionError(f'Unexpected query: {sql}')
+
+    by_gamma, by_cond, by_asset = market_api._filled_outcome_keys(
+        DbMock(),
+        game_ids=[uuid.uuid4()],
+        source_ids=['101'],
+        condition_ids=[cond],
+        asset_ids=['1003'],
+    )
+    assert len(executed) == 4
+    wallet_sql, wallet_params = executed[3]
+    assert 'CAST(:source_ids AS text[])' in str(wallet_sql)
+    assert 'CAST(:condition_ids AS text[])' in str(wallet_sql)
+    assert wallet_params == {'source_ids': ['101'], 'condition_ids': [cond]}
+    assert by_gamma == {('m-1', 0), ('m-2', 1)}
+    assert by_cond == {(cond, 0), (cond, 1), (cond, 2)}
+    assert by_asset == {'1001', '1002', '1003'}
+
+
+def test_quick_combo_annotates_filled_outcomes_and_does_not_mutate_live_payload(monkeypatch):
+    t0 = datetime(2026, 12, 8, 1, 0, tzinfo=UTC)
+    home, away = _make_team('football', 'Arsenal', '阿森纳'), _make_team('football', 'Chelsea', '切尔西')
+    game = _make_game(sport='football', external_id='101', starts_at=t0 + timedelta(minutes=10), home=home, away=away)
+    cond1 = '0x' + '11' * 32
+    cond2 = '0x' + '22' * 32
+    cond3 = '0x' + '33' * 32
+
+    class SessionMock:
+        def __init__(self, engine):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, model, ident):
+            return None
+
+        def scalars(self, query):
+            return [game]
+
+    monkeypatch.setattr(market_api, 'Session', SessionMock)
+    monkeypatch.setattr(market_api, 'game_prefetch', lambda db, rows: ({home.id: home, away.id: away}, {}))
+
+    raw_live = {
+        'match_status': 'source_identity',
+        'observed_at': t0.isoformat(),
+        'events': [
+            {
+                'id': 'ev-1',
+                'title': 'Arsenal vs Chelsea',
+                'slug': 'arsenal-chelsea',
+                'markets': [
+                    {
+                        'id': 'm-1',
+                        'type': 'moneyline',
+                        'closed': False,
+                        'accepting_orders': True,
+                        'condition_id': cond1,
+                        'asset_ids': ['111', '112'],
+                        'outcomes': [{'label': 'Yes', 'price': '0.55'}, {'label': 'No', 'price': '0.45'}],
+                    },
+                    {
+                        'id': 'm-2',
+                        'type': 'totals',
+                        'closed': False,
+                        'accepting_orders': True,
+                        'condition_id': cond2,
+                        'asset_ids': ['211', '212'],
+                        'outcomes': [{'label': 'Over', 'price': '0.50'}, {'label': 'Under', 'price': '0.50'}],
+                    },
+                    {
+                        'id': 'm-3',
+                        'type': 'totals',
+                        'closed': False,
+                        'accepting_orders': True,
+                        'condition_id': cond3,
+                        'asset_ids': ['311', '312'],
+                        'outcomes': [{'label': 'Over', 'price': '0.30'}, {'label': 'Under', 'price': '0.70'}],
+                    },
+                ],
+            }
+        ],
+    }
+
+    import backend.live_markets as live_markets
+
+    monkeypatch.setattr(live_markets, 'fetch_live_markets', lambda *args, **kwargs: raw_live)
+    monkeypatch.setattr(
+        market_api,
+        '_filled_outcome_keys',
+        lambda db, **kwargs: (
+            {('m-1', 0)},
+            {(cond2, 1)},
+            {'311'},
+        ),
+    )
+
+    resp = market_api.quick_combo_games(_request(), sport='football', start=t0, end=t0 + timedelta(minutes=80))
+    markets = resp['data']['items'][0]['events'][0]['markets']
+
+    assert [o['has_filled_order'] for o in markets[0]['outcomes']] == [True, False]
+    assert [o['has_filled_order'] for o in markets[1]['outcomes']] == [False, True]
+    assert [o['has_filled_order'] for o in markets[2]['outcomes']] == [True, False]
+    for market in markets:
+        assert 'asset_ids' not in market
+    # 确认没有原地污染缓存中的 raw_live 字典
+    for raw_market in raw_live['events'][0]['markets']:
+        assert 'asset_ids' in raw_market
+        for raw_outcome in raw_market['outcomes']:
+            assert 'has_filled_order' not in raw_outcome
