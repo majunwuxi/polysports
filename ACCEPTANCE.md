@@ -1,13 +1,12 @@
 # PolySports 最终验收记录
 
-验收日期：2026-11-14。范围为仓库中的独立 PolySports 和原 Dashboard 回归；以下交易及赛事上游均使用明确标识的模拟数据，未发送真实资金订单。
+验收日期：2026-11-14。范围为独立 PolySports 应用；以下交易及赛事上游均使用明确标识的模拟数据，未发送真实资金订单。
 
 ## 已执行
 
 - PolySports 后端与临时 PostgreSQL：`uv run --locked pytest -q`，110 项通过。测试数据库仅绑定本机，包含迁移、任务、交易意图、备份与恢复等集成检查。
-- 原 Dashboard：独立临时依赖环境中运行 `python -m pytest tests -q`，25 项及 13 个子测试通过。
 - 前端：`npm test` 3 项通过，`npm run build` 成功；`npm run test:browser` 使用本机 Edge，模拟 API，在 1440×900 和 390×844 视口通过。
-- [Ubuntu 24.04 隔离部署验收](https://github.com/majunwuxi/polymarket_web_trader/actions/runs/43538150858)：数据库迁移、systemd API/worker 启动与任务重启、备份及空库恢复、Nginx 和自签名 HTTPS 检查通过。该记录对应应用代码提交 `446236d`；后续提交仅更新验收文档和任务状态。
+- Ubuntu 24.04 隔离部署验收（独立分仓前 CI 历史记录）：数据库迁移、systemd API/worker 启动与任务重启、备份及空库恢复、Nginx 和自签名 HTTPS 检查通过，对应验收脚本见 [deploy/tests/linux-ci.sh](deploy/tests/linux-ci.sh)。
 - `openspec validate build-polysports --strict --no-interactive` 通过；该校验不替代应用测试。
 
 ## 仍需在目标环境核验

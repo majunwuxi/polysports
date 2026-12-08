@@ -2,9 +2,9 @@
 
 本文针对专用 Ubuntu 24.04 LTS VPS，使用 Python 3.12、PostgreSQL 16、Nginx、systemd 和 Node.js 24。示例域名 `sports.example.com`、用户名与路径须在执行前核对；不要将本文件中的示例凭据当作真实凭据。以下操作由服务器管理员在目标 VPS 上执行，本文不会自动连接或修改服务器。
 
-隔离验收已在 [Ubuntu 24.04 CI](https://github.com/majunwuxi/polymarket_web_trader/actions/runs/43538150858) 完成：使用明确标识的模拟凭据和临时数据库，验证 110 项后端测试、数据库迁移、systemd 启动与任务重启、实际备份和空库恢复、Nginx HTTPS 与反向代理。CI 使用自签名测试证书和预装依赖；实际 VPS、域名解析及 Let's Encrypt 证书签发仍须在目标环境按本文操作并验收。
+隔离验收已在 Ubuntu 24.04 CI 完成（详见 [ACCEPTANCE.md](ACCEPTANCE.md)）：使用明确标识的模拟凭据和临时数据库，验证 110 项后端测试、数据库迁移、systemd 启动与任务重启、实际备份和空库恢复、Nginx HTTPS 与反向代理。CI 使用自签名测试证书和预装依赖；实际 VPS、域名解析及 Let's Encrypt 证书签发仍须在目标环境按本文操作并验收。
 
-PolySports 与原 Flask Dashboard 使用独立进程和数据库。API 仅绑定 `127.0.0.1:8000`，由 Nginx 提供 HTTPS；worker 单独运行。Combo 报价对象保存在 API 进程内存，因此 API **必须为单进程**。不要在该设计下增加多个 API 实例或负载均衡。开启 Combo 时应用另有数据库会话锁，防止第二个 API 进程启动。
+API 仅绑定 `127.0.0.1:8000`，由 Nginx 提供 HTTPS；worker 单独运行。Combo 报价对象保存在 API 进程内存，因此 API **必须为单进程**。不要在该设计下增加多个 API 实例或负载均衡。开启 Combo 时应用另有数据库会话锁，防止第二个 API 进程启动。
 
 ## 1. 前提与系统依赖
 
@@ -30,10 +30,11 @@ sudo /opt/polysports-tools/bin/uv --version
 
 ## 2. 代码、用户和数据库
 
-以下目录是 systemd 模板中的固定路径。确认 `/opt/polysports-src` 不存在后再克隆；不要把已有目录覆盖为本项目。
+以下目录是 systemd 与 Nginx 模板中的固定路径。确认 `/opt/polysports-src/polysports` 不存在后再克隆；不要把已有目录覆盖为本项目。
 
 ```bash
-sudo git clone https://github.com/majunwuxi/polymarket_web_trader.git /opt/polysports-src
+sudo mkdir -p /opt/polysports-src
+sudo git clone https://github.com/majunwuxi/polysports.git /opt/polysports-src/polysports
 sudo bash /opt/polysports-src/polysports/deploy/scripts/install-node.sh
 export PATH="/opt/polysports-node/bin:$PATH"
 node --version && npm --version
@@ -64,7 +65,7 @@ sudoedit /etc/polysports/polysports.env
 - `POLYSPORTS_DATABASE_URL=postgresql+psycopg://polysports:<密码>@127.0.0.1:5432/polysports`。密码若含 URL 保留字符，必须进行 URL 编码。
 - `POLYSPORTS_PUBLIC_ORIGIN=https://sports.example.com`，与实际浏览器来源完全一致，不含路径或尾部斜线。
 - `POLYSPORTS_AUTH_SECRET` 为独立生成、至少 32 字节的随机值；例如可通过 `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'` 生成后安全填写。
-- 赛程同步不依赖第三方赛事密钥；仅在需要订单成交后的赛果绑定与比分核验时设置 `POLYSPORTS_API_FOOTBALL_KEY` 和 `POLYSPORTS_BALLDONTLIE_KEY`。另按需设置钱包凭据 `POLYSPORTS_WALLETS` 与 `POLYSPORTS_WALLET_CREDENTIALS`。JSON 示例请见 [polysports/README.md](polysports/README.md)；包含 JSON 的 `.env` 值可用单引号包裹，文件必须为 UTF-8。Combo 使用官方 Requester Gateway，不需要 Builder 凭据，且默认关闭；真实启用条件见 README。
+- 赛程同步不依赖第三方赛事密钥；仅在需要订单成交后的赛果绑定与比分核验时设置 `POLYSPORTS_API_FOOTBALL_KEY` 和 `POLYSPORTS_BALLDONTLIE_KEY`。另按需设置钱包凭据 `POLYSPORTS_WALLETS` 与 `POLYSPORTS_WALLET_CREDENTIALS`。配置说明请见 [README.md](README.md) 与 [.env.example](.env.example)；包含 JSON 的 `.env` 值可用单引号包裹，文件必须为 UTF-8。Combo 使用官方 Requester Gateway，不需要 Builder 凭据，且默认关闭；真实启用条件见 README。
 - 已结算仓位赎回默认关闭。确认钱包已具备 Router/Adapter 的 ERC-1155 operator 授权、Polygon RPC 可访问，且智能钱包已配置完整 Builder 凭据或 `relayer_api_key` + `relayer_api_key_address` 后，才设置 `POLYSPORTS_REDEEM_EXECUTION_ENABLED=true`。系统不会自动授权、部署钱包或重发结果未知的赎回请求。
 - 可选买入限额：`POLYSPORTS_ORDER_LIMIT_PERCENT`（单笔按可用余额百分比封顶，>0 且 ≤100）、`POLYSPORTS_ORDER_LIMIT_FLOOR_USD`（最低上限，默认 1）、`POLYSPORTS_MAX_DAILY_USD`（每个钱包每日买入总额）。单场与组合共用日额度，按 UTC+8 午夜重置；留空表示不启用对应限制。
 - 可选只读 Agent：`POLYSPORTS_AGENT_READ_TOKEN`（至少 32 字符）。仅当需要 MCP/Codex 读取项目赛事、钱包余额和限额时设置；令牌校验失败会按来源 IP 限流并记录结构化日志。修改后重启 API 生效。
@@ -93,7 +94,7 @@ sudo systemctl status polysports-api.service polysports-worker.service --no-page
 curl --retry 15 --retry-delay 1 --retry-connrefused --retry-all-errors --connect-timeout 2 --fail http://127.0.0.1:8000/api/v1/health/live
 ```
 
-初始化只允许创建一个管理员，已有管理员不会被覆盖。存活探针不代表数据库、外部数据源或交易权限就绪；登录后应在系统管理页面查看数据库、worker、同步日志及配置状态。更新凭据后需重启 API 和 worker，systemd 才会重新读取凭据副本。生产环境建议额外为 `polysports-api.service` 安装 `Restart=always` + `StartLimitBurst` drop-in 增量片段，覆盖进程以退出码 `0` 非预期自退的场景，详见 [polysports/deploy/RESTART-POLICY.md](polysports/deploy/RESTART-POLICY.md)。
+初始化只允许创建一个管理员，已有管理员不会被覆盖。存活探针不代表数据库、外部数据源或交易权限就绪；登录后应在系统管理页面查看数据库、worker、同步日志及配置状态。更新凭据后需重启 API 和 worker，systemd 才会重新读取凭据副本。生产环境建议额外为 `polysports-api.service` 安装 `Restart=always` + `StartLimitBurst` drop-in 增量片段，覆盖进程以退出码 `0` 非预期自退的场景，详见 [deploy/RESTART-POLICY.md](deploy/RESTART-POLICY.md)。
 
 ## 4. Nginx、证书与 HTTPS
 
@@ -167,8 +168,6 @@ sudo journalctl -u polysports-api.service -u polysports-worker.service --since '
 sudo systemctl status polysports-api.service polysports-worker.service polysports-backup.timer --no-pager
 ```
 
-旧版仓库根目录的 Dashboard 入口默认只监听 127.0.0.1。若仍通过 HTTPS 反向代理使用旧版，在其运行环境中设置 `DASHBOARD_PUBLIC_ORIGIN=https://实际域名`，并在代理中透传原始 Host。旧版登录限流按 Flask 收到的连接地址计数。PolySports 使用独立的 `POLYSPORTS_PUBLIC_ORIGIN` 配置。
-
 升级前确认备份与恢复演练可用，并记录当前 Git 提交。**不要手工执行“先停服、再构建”的序列**：`npm ci` + `vue-tsc --noEmit` + `vite build` 耗时数十秒到一两分钟，这段时间后端无人监听 8000 端口，Nginx 对 `/api/` 的转发会全部 `connect() failed (111)`，用户侧表现为网站打不开或登录卡住（本项目已实际发生过两次，停服窗口分别为 96 秒与 60 秒）。请改用 `deploy/scripts/deploy.sh`：它把构建放在停服之前完成，停服窗口只覆盖“产物切换 + 重启服务”，并带有发版锁、退出码校验与失败自动回滚。迁移可能不可逆；不要把 `git checkout` 当作数据库回滚，必要时恢复到新的空库并按上节核对后切换。
 
 **关键：`frontend/dist/` 被 `.gitignore` 排除，`git pull` 只更新源码，不会更新浏览器实际加载的静态文件。** 每次拉取后都必须在 `frontend/` 重新执行 `npm run build`；否则页面仍是旧版本，看起来像「更新没生效」。`npm run build` 由 `vue-tsc --noEmit && vite build` 组成，两者以及 TypeScript 都在 `devDependencies` 中，所以 `npm ci --include=dev` 不能省略；Node 24 安装在 `/opt/polysports-node/bin`，新 SSH 会话必须先设置 PATH，否则 `npm: command not found` 且旧 `dist` 会被原样保留。`deploy.sh` 已内置上述细节。
@@ -186,25 +185,25 @@ sudo systemctl daemon-reload && sudo systemctl enable --now polysports-watchdog.
 完整升级命令：
 
 ```bash
-cd /opt/polysports-src
+cd /opt/polysports-src/polysports
 sudo polysports-deploy.sh build    # 备份+拉码+构建+产物自检，全程不停服
 sudo polysports-deploy.sh          # 切换到新版本，失败自动回滚
 sudo polysports-deploy.sh check    # 只做健康检查（首页 + 静态资源 + 真实接口）
 ```
 
-`polysports-watchdog.timer` 每分钟探测后端，仅在不可用时拉起（不 `restart`，避免打断进行中的部署）。健康检查用的域名默认从 `/etc/nginx/sites-available/polysports` 的 `server_name` 自动读取，也可用 `POLYSPORTS_DOMAIN` 覆盖。`check` 模式只做只读探测，不会修改任何配置。systemd 自愈 drop-in、看门狗与发版脚本三层机制的边界与排障方式见 [polysports/deploy/RESTART-POLICY.md](polysports/deploy/RESTART-POLICY.md)。
+`polysports-watchdog.timer` 每分钟探测后端，仅在不可用时拉起（不 `restart`，避免打断进行中的部署）。健康检查用的域名默认从 `/etc/nginx/sites-available/polysports` 的 `server_name` 自动读取，也可用 `POLYSPORTS_DOMAIN` 覆盖。`check` 模式只做只读探测，不会修改任何配置。systemd 自愈 drop-in、看门狗与发版脚本三层机制的边界与排障方式见 [deploy/RESTART-POLICY.md](deploy/RESTART-POLICY.md)。
 
 本次安全与事务修复版本还需额外执行以下步骤（无新增数据库迁移）：
 
 ```bash
-cd /opt/polysports-src
+cd /opt/polysports-src/polysports
 # systemd 单元新增了 AGENT_READ_TOKEN 与交易限额变量的 UnsetEnvironment，必须重新安装并重载
-sudo install -m 0644 polysports/deploy/systemd/polysports-*.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/polysports-*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 # Nginx 模板新增 Content-Security-Policy，但模板里的 sports.example.com 只是占位符。
 # 已有站点不要直接覆盖：先备份，装入后必须替换为实际域名，再校验和重载。
 sudo cp -a /etc/nginx/sites-available/polysports /etc/nginx/sites-available/polysports.bak
-sudo install -m 0644 polysports/deploy/nginx/polysports.conf /etc/nginx/sites-available/polysports
+sudo install -m 0644 deploy/nginx/polysports.conf /etc/nginx/sites-available/polysports
 sudo ls -1 /etc/letsencrypt/live/          # 确认真实证书目录名
 sudo sed -i 's/sports.example.com/<实际域名>/g' /etc/nginx/sites-available/polysports
 sudo nginx -t
@@ -215,12 +214,12 @@ sudo systemctl reload nginx
 
 Nginx 模板 CSP 的 `img-src` 已放行队徽实际使用的 `media.api-sports.io`、`cdn.nba.com`、`polymarket-upload.s3.*.amazonaws.com`、`upload.wikimedia.org` 与 `thumb.wikimedia.org`。新增其他图片来源时必须同步扩充该列表，否则图片会被浏览器拦截并显示为“队徽待补充”。
 
-生产环境中，直接访问 API 的 `/docs`、`/redoc` 与 `/openapi.json` 会返回 404，这是预期行为；开发/测试环境仍可访问。注意经 Nginx 的 `https://域名/docs` 属于前端 SPA 路由（Nginx 只把 `/api/` 代理给 FastAPI），会返回 `index.html` 的 200，不能据此判断 API 文档是否暴露；应直接检查 `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/docs`。MCP 分发方式也有变化：仓库不再提供 `PolySports-MCP-Windows.zip`，客户端需从源码运行并设置 `POLYSPORTS_BASE_URL`（HTTPS 站点地址），详见 [polysports/POLYSPORTS-MCP.md](polysports/POLYSPORTS-MCP.md)。该域名曾出现在公开仓库历史中，建议在 Nginx 前叠加来源 IP 白名单或 Zero Trust，并轮换 `POLYSPORTS_AGENT_READ_TOKEN`。
+生产环境中，直接访问 API 的 `/docs`、`/redoc` 与 `/openapi.json` 会返回 404，这是预期行为；开发/测试环境仍可访问。注意经 Nginx 的 `https://域名/docs` 属于前端 SPA 路由（Nginx 只把 `/api/` 代理给 FastAPI），会返回 `index.html` 的 200，不能据此判断 API 文档是否暴露；应直接检查 `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/docs`。MCP 分发方式也有变化：仓库不再提供 `PolySports-MCP-Windows.zip`，客户端需从源码运行并设置 `POLYSPORTS_BASE_URL`（HTTPS 站点地址），详见 [POLYSPORTS-MCP.md](POLYSPORTS-MCP.md)。该域名曾出现在公开仓库历史中，建议在 Nginx 前叠加来源 IP 白名单或 Zero Trust，并轮换 `POLYSPORTS_AGENT_READ_TOKEN`。
 
-**远程历史被重写时**：若上游执行过 `git push --force`（例如清除已泄露信息），VPS 上的 `git pull --ff-only` 会因本地与远程历史分叉而失败。确认 `/opt/polysports-src` 没有本地改动后，改用下面的命令对齐到新历史，不要再 merge/rebase 把旧提交带回：
+**远程历史被重写时**：若上游执行过 `git push --force`（例如清除已泄露信息），VPS 上的 `git pull --ff-only` 会因本地与远程历史分叉而失败。确认 `/opt/polysports-src/polysports` 没有本地改动后，改用下面的命令对齐到新历史，不要再 merge/rebase 把旧提交带回：
 
 ```bash
-cd /opt/polysports-src
+cd /opt/polysports-src/polysports
 sudo git fetch origin
 sudo git reset --hard origin/main
 ```

@@ -2,7 +2,7 @@
 # 仅供 GitHub 托管临时 runner：测试数据和凭据均为模拟值。
 set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == 'true' && "${RUNNER_OS:-}" == 'Linux' && -n "${RUNNER_TEMP:-}" ]] || { echo '仅允许在隔离的 GitHub Linux runner 执行' >&2; exit 2; }
-repo="$GITHUB_WORKSPACE/polysports"
+repo="$GITHUB_WORKSPACE"
 cd "$repo"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx postgresql postgresql-client openssl
@@ -17,8 +17,8 @@ uv run --locked pytest -q
 if getent passwd polysports >/dev/null || [[ -e /opt/polysports-src ]]; then echo 'runner 不是全新环境' >&2; exit 1; fi
 sudo groupadd --system polysports
 sudo useradd --system --gid polysports --home-dir /nonexistent --shell /usr/sbin/nologin polysports
-sudo mkdir -p /opt/polysports-src /etc/polysports
-sudo rsync -a --exclude=.venv --exclude=node_modules --exclude=dist --exclude=__pycache__ "$repo" /opt/polysports-src/
+sudo mkdir -p /opt/polysports-src/polysports /etc/polysports
+sudo rsync -a --exclude=.venv --exclude=node_modules --exclude=dist --exclude=__pycache__ "$repo/" /opt/polysports-src/polysports/
 sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE polysports LOGIN PASSWORD 'mock-app-password';"
 sudo -u postgres createdb --owner=polysports polysports
 cat <<'EOF' | sudo tee /etc/polysports/polysports.env >/dev/null

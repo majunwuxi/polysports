@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 测试专用模拟下载；不连接官方服务器，也不修改系统目录。
 set -Eeuo pipefail
-root=$(cd "$(dirname "$0")/../../.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/mock-bin" "$tmp/fixture/node-v24.99.0-linux-x64/bin"
@@ -27,7 +27,7 @@ EOF
 chmod +x "$tmp/mock-bin/"* "$tmp/fixture/node-v24.99.0-linux-x64/bin/"*
 export PATH="$tmp/mock-bin:$PATH" MOCK_NODE_FIXTURE="$tmp/fixture"
 (cd "$tmp/fixture" && tar -cJf node-v24.99.0-linux-x64.tar.xz node-v24.99.0-linux-x64 && sha256sum -t node-v24.99.0-linux-x64.tar.xz > SHASUMS256.txt)
-script="$root/polysports/deploy/scripts/install-node.sh"
+script="$root/deploy/scripts/install-node.sh"
 bash "$script" "$tmp/installed"
 bash "$script" "$tmp/installed"
 mkdir "$tmp/conflict"
