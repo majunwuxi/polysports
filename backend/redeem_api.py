@@ -65,6 +65,9 @@ def _execute(request, kind, ident, idempotency_key):
         data, status = operation(request.app.state.engine, settings, ident, request_id, actor_id, correlation_id)
         if status == 409:
             return auth.error(request, 409, 'REDEEM_REJECTED', data.get('message') or '赎回请求未发送')
+        from .market_api import invalidate_wallet_summary_cache
+
+        invalidate_wallet_summary_cache()
         return JSONResponse(status_code=status, content=ok(request, data))
     except TradingError as exc:
         return failure(request, exc)

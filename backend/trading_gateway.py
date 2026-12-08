@@ -147,6 +147,9 @@ def close_gateway_clients() -> None:
         finally:
             entry.lock.release()
         _close_quietly(client)
+    from .combo_catalog import close_public_client
+
+    close_public_client()
 
 
 def ensure_geography(*, fresh=False) -> None:

@@ -50,7 +50,6 @@ def _match_normal(value: str) -> str:
     return ' '.join(''.join(c if c.isalnum() else ' ' for c in unicodedata.normalize('NFKC', value).casefold()).split())
 
 
-@lru_cache(maxsize=1)
 def _football_records():
     root = Path(__file__).parent / 'team_data'
     return json.loads((root / 'football.json').read_text(encoding='utf-8'))
@@ -165,27 +164,42 @@ def nba_name_variants(name: str) -> set[str]:
     return set(variants) if variants else set()
 
 
+def _slim_directory(entries: dict[str, dict | None]) -> dict[str, tuple[str | None, str | None] | None]:
+    slim: dict[str, tuple[str | None, str | None] | None] = {}
+    for key, item in entries.items():
+        if item is None:
+            slim[key] = None
+            continue
+        raw_name = item.get('name_zh')
+        name_zh = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+        raw_logo = item.get('logo')
+        logo = raw_logo if isinstance(raw_logo, str) and raw_logo.startswith('https://') else None
+        slim[key] = (name_zh, logo)
+    return slim
+
+
 @lru_cache(maxsize=1)
 def _directories():
     root = Path(__file__).parent / 'team_data'
     basketball = json.loads((root / 'basketball.json').read_text(encoding='utf-8'))
-    nba = build_index('nba', basketball)
+    nba = _slim_directory(build_index('nba', basketball))
     for short, full in NBA_SHORT_NAMES.items():
         key, full_key = _normal(short), _normal(full)
         if key not in nba and nba.get(full_key):
             nba[key] = nba[full_key]
-    return {'football': build_index('football', _football_records().values(), include_aliases=True), 'nba': nba}
+    football = _slim_directory(build_index('football', _football_records().values(), include_aliases=True))
+    return {'football': football, 'nba': nba}
 
 
 def display_team(team) -> dict:
     match = _directories().get(team.sport, {}).get(_normal(team.source_name))
     name_zh, logo, name_source = team.name_zh, team.logo_url, 'manual' if team.name_zh else None
     if match:
-        candidate_name, candidate_logo = match.get('name_zh'), match.get('logo')
-        if not name_zh and isinstance(candidate_name, str) and candidate_name.strip():
-            name_zh, name_source = candidate_name.strip(), 'sportsmatch'
+        candidate_name, candidate_logo = match
+        if not name_zh and candidate_name:
+            name_zh, name_source = candidate_name, 'sportsmatch'
         placeholder = logo == 'https://polymarket-upload.s3.us-east-2.amazonaws.com/soccer-ball.png'
-        if (not logo or placeholder) and isinstance(candidate_logo, str) and candidate_logo.startswith('https://'):
+        if (not logo or placeholder) and candidate_logo:
             logo = candidate_logo
     return {
         'id': str(team.id),

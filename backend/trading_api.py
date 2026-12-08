@@ -94,6 +94,9 @@ def submit(request: Request, body: SubmitBody, idempotency_key: str = Header(...
         except (ValueError, TypeError):
             raise TradingError('invalid_amount', '幂等键必须是 UUID')
         ident, created = execute(request.app.state.engine, request.app.state.settings, body, key)
+        from .market_api import invalidate_wallet_summary_cache
+
+        invalidate_wallet_summary_cache()
         with Session(request.app.state.engine) as db:
             intent = db.get(TradeIntent, ident)
             data = as_data(intent, db)
@@ -480,7 +483,10 @@ def resolution(request: Request, intent_id: uuid.UUID):
             },
         )
     try:
-        with httpx.Client() as client:
+        from contextlib import nullcontext
+
+        shared_client = getattr(request.app.state, 'market_client', None)
+        with (nullcontext(shared_client) if shared_client is not None else httpx.Client()) as client:
             data = read_resolution(client, condition, index)
         market_won = data['outcome_won'] if data['state'] == 'resolved' else None
         data['score_consistency'] = (
@@ -594,6 +600,9 @@ def cancel(request: Request, intent_id: uuid.UUID):
             'cancel_unknown' if sent else (issue.code if issue else 'cancel_not_sent'),
             issue.retry_after if issue else None,
         )
+    from .market_api import invalidate_wallet_summary_cache
+
+    invalidate_wallet_summary_cache()
     with Session(engine) as db:
         intent = db.get(TradeIntent, intent_id)
         return JSONResponse(
@@ -781,6 +790,9 @@ def attach_order(request: Request, intent_id: uuid.UUID, body: AttachOrder):
 
     engine = request.app.state.engine
     order_id = body.order_id.lower()
+    from .market_api import invalidate_wallet_summary_cache
+
+    invalidate_wallet_summary_cache()
     with Session(engine) as db:
         intent = db.get(TradeIntent, intent_id)
         if not intent:
@@ -839,6 +851,9 @@ def fills(request: Request, intent_id: uuid.UUID):
     from .trading import canonical
 
     engine = request.app.state.engine
+    from .market_api import invalidate_wallet_summary_cache
+
+    invalidate_wallet_summary_cache()
     with Session(engine) as db:
         intent = db.get(TradeIntent, intent_id)
         if not intent:
@@ -971,6 +986,9 @@ def wallet_combo_resolution(request: Request, wallet: str, tx: str, token: str, 
     wallet = wallet.lower()
     if wallet not in {w.wallet_address.lower() for w in request.app.state.settings.wallets}:
         return auth.error(request, 404, 'NOT_FOUND', '钱包成交不存在')
+    from contextlib import nullcontext
+
+    shared_client = getattr(request.app.state, 'market_client', None)
     with Session(request.app.state.engine) as db:
         legs = db.scalar(text("""SELECT legs FROM wallet_combo_activity
             WHERE wallet=:wallet AND tx=:tx AND token=:token AND side=:side"""),
@@ -979,10 +997,10 @@ def wallet_combo_resolution(request: Request, wallet: str, tx: str, token: str, 
             return auth.error(request, 404, 'NOT_FOUND', '钱包成交不存在')
         if not legs or any('index' not in leg for leg in legs):
             try:
-                with httpx.Client(timeout=10) as client:
+                with (nullcontext(shared_client) if shared_client is not None else httpx.Client(timeout=10)) as client:
                     legs = position_legs(client, wallet, None, token, {}) or legs
             except httpx.HTTPError:
                 pass
         items = wallet_leg_scores(db, legs)
-    summary = resolve_combo_items(items, side)
+    summary = resolve_combo_items(items, side, client=shared_client)
     return ok(request, {**summary, 'legs': items})

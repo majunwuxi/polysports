@@ -14,11 +14,27 @@ from polymarket import PublicClient
 from .trading_gateway import TradingError
 
 COMBO_MARKET_TTL_SECONDS = 30
+COMBO_MARKET_CACHE_MAX = 100
 _DEFAULT_PUBLIC_CLIENT = PublicClient
 _PUBLIC_CLIENT: PublicClient | None = None
 _PUBLIC_CLIENT_LOCK = threading.Lock()
 _MARKET_CACHE: dict[str, tuple[float, object]] = {}
 _MARKET_CACHE_LOCK = threading.Lock()
+
+
+def close_public_client() -> None:
+    """关闭共享的 PublicClient 并清空市场缓存，释放连接和常驻对象。"""
+    global _PUBLIC_CLIENT
+    with _PUBLIC_CLIENT_LOCK:
+        client = _PUBLIC_CLIENT
+        _PUBLIC_CLIENT = None
+    with _MARKET_CACHE_LOCK:
+        _MARKET_CACHE.clear()
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
 
 
 def _get_public_client() -> PublicClient:
@@ -41,7 +57,7 @@ def _fetch_market_cached(market_id: str):
         expired = [k for k, (exp, _) in _MARKET_CACHE.items() if exp <= now]
         for k in expired:
             _MARKET_CACHE.pop(k, None)
-        while len(_MARKET_CACHE) >= 500:
+        while len(_MARKET_CACHE) >= COMBO_MARKET_CACHE_MAX:
             oldest = next(iter(_MARKET_CACHE))
             _MARKET_CACHE.pop(oldest, None)
         _MARKET_CACHE[market_id] = (now + COMBO_MARKET_TTL_SECONDS, detail)

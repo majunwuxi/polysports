@@ -493,6 +493,9 @@ def create_combo(request: Request, body: ComboBody, idempotency_key: str = Heade
         ident, created = request_quote(request.app.state.engine, request.app.state.settings, body, key)
         if body.auto_accept:
             auto_accept_current_quote(request, ident, created)
+        from .market_api import invalidate_wallet_summary_cache
+
+        invalidate_wallet_summary_cache()
         with Session(request.app.state.engine) as db:
             row = db.get(ComboRFQ, ident)
             status = (
@@ -658,6 +661,9 @@ def accept_combo(request: Request, ident: uuid.UUID, body: AcceptBody):
         return auth.error(request, 503, 'COMBO_DISABLED', '组合交易尚未启用')
     try:
         accept_quote(request.app.state.engine, request.app.state.settings, ident, body.quote_id)
+        from .market_api import invalidate_wallet_summary_cache
+
+        invalidate_wallet_summary_cache()
         with Session(request.app.state.engine) as db:
             row = db.get(ComboRFQ, ident)
             status = 202 if row.state in ('accepting', 'executing', 'unknown') else 200
@@ -786,12 +792,13 @@ def combo_resolution(request: Request, ident: uuid.UUID):
                     'outcome_index': outcome.outcome_index if outcome else None,
                 }
             )
-    summary = resolve_combo_items(items, meta['direction'])
+    summary = resolve_combo_items(items, meta['direction'], client=getattr(request.app.state, 'market_client', None))
     return {'data': {**meta, 'legs': items, **summary}, 'request_id': request.state.request_id}
 
 
-def resolve_combo_items(items, direction):
+def resolve_combo_items(items, direction, client=None):
     from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
 
     import httpx
 
@@ -811,14 +818,13 @@ def resolve_combo_items(items, direction):
         base.update(overrides)
         return base
 
-    def _fetch_leg(condition, index):
+    def _fetch_leg(shared_client, condition, index):
         try:
-            with httpx.Client(timeout=10) as client:
-                detail = read_resolution(client, condition, index)
-                detail.setdefault('market_error', None)
-                for key in ('outcome_won', 'market_status', 'market_status_text', 'resolved_at'):
-                    detail.setdefault(key, None)
-                return detail
+            detail = read_resolution(shared_client, condition, index)
+            detail.setdefault('market_error', None)
+            for key in ('outcome_won', 'market_status', 'market_status_text', 'resolved_at'):
+                detail.setdefault(key, None)
+            return detail
         except SourceError as exc:
             return _empty_detail(state='unavailable', market_error=str(exc))
 
@@ -828,10 +834,14 @@ def resolve_combo_items(items, direction):
         for position, item in enumerate(items)
         if position < MAX_RESOLUTION_LEGS and item['condition_id'] and item['outcome_index'] in (0, 1)
     ]
+    resolved_details = {}
     if eligible:
-        with ThreadPoolExecutor(max_workers=min(5, len(eligible))) as pool:
+        ctx = nullcontext(client) if client is not None else httpx.Client(timeout=10)
+        with ctx as shared_client, ThreadPoolExecutor(max_workers=min(5, len(eligible))) as pool:
             for position, condition, index in eligible:
-                futures[position] = pool.submit(_fetch_leg, condition, index)
+                futures[position] = pool.submit(_fetch_leg, shared_client, condition, index)
+            for position, fut in futures.items():
+                resolved_details[position] = fut.result()
 
     for position, item in enumerate(items):
         condition, index = item['condition_id'], item['outcome_index']
@@ -840,7 +850,7 @@ def resolve_combo_items(items, direction):
         elif not condition or index not in (0, 1):
             detail = _empty_detail(state='unavailable', market_error='腿的市场条件或选项编号缺失')
         else:
-            detail = futures[position].result()
+            detail = resolved_details[position]
         item['market'] = detail
         item['result_won'] = item['result_judgment']['outcome_won']
         item['market_won'] = detail['outcome_won'] if detail['state'] == 'resolved' else None

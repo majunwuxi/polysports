@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from typing import Literal
@@ -43,6 +46,61 @@ from .sports_api import football_competition_options, game_data, game_prefetch
 router = APIRouter(prefix='/api/v1')
 logger = logging.getLogger('polysports')
 
+_DEFAULT_HTTPX_CLIENT = httpx.Client
+_QUICK_COMBO_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix='quick-combo')
+LIVE_MARKETS_TTL_SECONDS = 25
+LIVE_MARKETS_CACHE_MAX = 150
+_LIVE_MARKETS_LOCK = threading.Lock()
+_LIVE_MARKETS_CACHE: dict[tuple[int, str, str], tuple[float, dict]] = {}
+
+WALLET_SUMMARY_TTL_SECONDS = 30
+_WALLET_SUMMARY_LOCK = threading.Lock()
+_WALLET_SUMMARY_CACHE: tuple[float, tuple[int, int], dict] | None = None
+
+
+def invalidate_wallet_summary_cache() -> None:
+    global _WALLET_SUMMARY_CACHE
+    with _WALLET_SUMMARY_LOCK:
+        _WALLET_SUMMARY_CACHE = None
+
+
+def _fetch_live_markets_cached(client, *, source_id: str | None, sport: str, starts_at: datetime, home: str, away: str):
+    from .live_markets import fetch_live_markets
+
+    if source_id is None or not isinstance(client, httpx.Client):
+        return fetch_live_markets(
+            client,
+            source_id=source_id,
+            sport=sport,
+            starts_at=starts_at,
+            home=home,
+            away=away,
+        )
+    key = (id(client), source_id, sport)
+    now = time.monotonic()
+    with _LIVE_MARKETS_LOCK:
+        cached = _LIVE_MARKETS_CACHE.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
+    data = fetch_live_markets(
+        client,
+        source_id=source_id,
+        sport=sport,
+        starts_at=starts_at,
+        home=home,
+        away=away,
+    )
+    now = time.monotonic()
+    with _LIVE_MARKETS_LOCK:
+        expired = [k for k, (exp, _) in _LIVE_MARKETS_CACHE.items() if exp <= now]
+        for k in expired:
+            _LIVE_MARKETS_CACHE.pop(k, None)
+        while len(_LIVE_MARKETS_CACHE) >= LIVE_MARKETS_CACHE_MAX:
+            oldest = next(iter(_LIVE_MARKETS_CACHE))
+            _LIVE_MARKETS_CACHE.pop(oldest, None)
+        _LIVE_MARKETS_CACHE[key] = (now + LIVE_MARKETS_TTL_SECONDS, data)
+    return data
+
 
 def ok(request, data):
     return {'data': data, 'request_id': request.state.request_id}
@@ -55,7 +113,6 @@ def quick_combo_games(
     start: datetime = Query(..., alias='from'),
     end: datetime = Query(..., alias='to'),
 ):
-    from .live_markets import fetch_live_markets
     from .sports_sources import SourceError
 
     if start.tzinfo is None or end.tzinfo is None or end <= start:
@@ -122,7 +179,7 @@ def quick_combo_games(
         home_name = info['home_team']['source_name']
         away_name = info['away_team']['source_name']
         try:
-            live = fetch_live_markets(
+            live = _fetch_live_markets_cached(
                 request.app.state.market_client,
                 source_id=source_id,
                 sport=game_sport,
@@ -138,10 +195,7 @@ def quick_combo_games(
             )
             return info, None, exc.code
 
-    results = []
-    if snapshots:
-        with ThreadPoolExecutor(max_workers=min(6, len(snapshots))) as pool:
-            results = list(pool.map(_fetch_one, snapshots))
+    results = list(_QUICK_COMBO_POOL.map(_fetch_one, snapshots)) if snapshots else []
 
     items = []
     failed_count = 0
@@ -164,7 +218,6 @@ def quick_combo_games(
 
 @router.get('/games/{game_id}/live-markets')
 def live_markets(request: Request, game_id: uuid.UUID):
-    from .live_markets import fetch_live_markets
     from .sports_sources import SourceError
 
     with Session(request.app.state.engine) as db:
@@ -178,7 +231,7 @@ def live_markets(request: Request, game_id: uuid.UUID):
         snapshot = (source_id, game.sport, game.starts_at, home.source_name, away.source_name)
     try:
         source_id, sport, starts_at, home_name, away_name = snapshot
-        data = fetch_live_markets(
+        data = _fetch_live_markets_cached(
             request.app.state.market_client,
             source_id=source_id,
             sport=sport,
@@ -729,8 +782,18 @@ def _wallet_collateral_balance(settings, wallet) -> Decimal | None:
 
 
 @router.get('/wallets/summary')
-def wallets_summary(request: Request):
+def wallets_summary(request: Request, fresh: bool = False):
+    global _WALLET_SUMMARY_CACHE
     settings = request.app.state.settings
+    engine = request.app.state.engine
+    cache_key = (id(engine), id(settings))
+    now = time.monotonic()
+    if not fresh:
+        with _WALLET_SUMMARY_LOCK:
+            cached = _WALLET_SUMMARY_CACHE
+            if cached and cached[0] > now and cached[1] == cache_key:
+                return ok(request, cached[2])
+
     configured = list(settings.wallets)
     balance_total: Decimal | None = Decimal(0) if configured else None
     ok_count = 0
@@ -742,20 +805,20 @@ def wallets_summary(request: Request):
                 balance_total += bal
     if configured and ok_count == 0:
         balance_total = None
-    with Session(request.app.state.engine) as db:
+    with Session(engine) as db:
         unsettled = _unsettled_stake_total(db)
     total_assets = (balance_total + unsettled) if balance_total is not None else None
-    return ok(
-        request,
-        {
-            'wallet_count': len(configured),
-            'balance': _fmt_money(balance_total),
-            'balance_complete': bool(configured) and ok_count == len(configured),
-            'unsettled_stake': _fmt_money(unsettled),
-            'total_assets': _fmt_money(total_assets),
-            'checked_at': datetime.now(UTC).isoformat(),
-        },
-    )
+    payload = {
+        'wallet_count': len(configured),
+        'balance': _fmt_money(balance_total),
+        'balance_complete': bool(configured) and ok_count == len(configured),
+        'unsettled_stake': _fmt_money(unsettled),
+        'total_assets': _fmt_money(total_assets),
+        'checked_at': datetime.now(UTC).isoformat(),
+    }
+    with _WALLET_SUMMARY_LOCK:
+        _WALLET_SUMMARY_CACHE = (time.monotonic() + WALLET_SUMMARY_TTL_SECONDS, cache_key, payload)
+    return ok(request, payload)
 
 
 @router.get('/wallets/{wallet_id_value}/status')
@@ -832,8 +895,11 @@ def deposit_address(request: Request, wallet_id_value: uuid.UUID):
     bridge = 'https://bridge.polymarket.com'
     address_pattern = r'0x[0-9a-fA-F]{40}'
     try:
-        with httpx.Client(timeout=8, follow_redirects=False) as client:
-            assets = client.get(bridge + '/supported-assets')
+        shared_client = getattr(request.app.state, 'market_client', None)
+        use_shared = httpx.Client is _DEFAULT_HTTPX_CLIENT and shared_client is not None
+        ctx = nullcontext(shared_client) if use_shared else httpx.Client(timeout=8, follow_redirects=False)
+        with ctx as client:
+            assets = client.get(bridge + '/supported-assets', timeout=8, follow_redirects=False)
             assets.raise_for_status()
             supported = []
             for asset in assets.json()['supportedAssets']:
@@ -847,7 +913,12 @@ def deposit_address(request: Request, wallet_id_value: uuid.UUID):
                     supported.append({'symbol': token['symbol'], 'contract': token['address'], 'minimum_usd': str(minimum)})
             if not supported:
                 raise ValueError('No verified Polygon stablecoin')
-            response = client.post(bridge + '/deposit', json={'address': wallet.wallet_address})
+            response = client.post(
+                bridge + '/deposit',
+                json={'address': wallet.wallet_address},
+                timeout=8,
+                follow_redirects=False,
+            )
             response.raise_for_status()
             address = response.json()['address']['evm']
         if not re.fullmatch(address_pattern, address) or int(address, 16) == 0:

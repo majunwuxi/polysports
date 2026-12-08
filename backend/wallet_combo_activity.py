@@ -1,5 +1,6 @@
 import json
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -109,8 +110,9 @@ def sync_wallet(db, client, wallet):
     )
 
 
-def sync_wallet_combos(engine, settings):
-    with httpx.Client(timeout=10) as client:
+def sync_wallet_combos(engine, settings, client: httpx.Client | None = None):
+    ctx = nullcontext(client) if client is not None else httpx.Client(timeout=10)
+    with ctx as http:
         for wallet in settings.wallets:
             addr = wallet.wallet_address.lower()
             try:
@@ -122,7 +124,7 @@ def sync_wallet_combos(engine, settings):
                     if last and now - last < timedelta(minutes=1):
                         continue
                     start = now - timedelta(hours=1 if last else 8)
-                records = _fetch_wallet_combo_records(client, addr, start, now)
+                records = _fetch_wallet_combo_records(http, addr, start, now)
                 with Session(engine) as db, db.begin():
                     if not db.scalar(
                         text("SELECT pg_try_advisory_xact_lock(hashtext(:key))"), {'key': 'combo-activity:' + addr}

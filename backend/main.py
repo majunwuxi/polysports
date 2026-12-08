@@ -169,7 +169,7 @@ def create_app() -> FastAPI:
                 raise
         logger.info(json.dumps({"event": "application_started", "environment": settings.environment}))
         try:
-            with httpx.Client() as market_client:
+            with httpx.Client(limits=httpx.Limits(max_keepalive_connections=6, max_connections=12)) as market_client:
                 app.state.market_client = market_client
                 yield
         finally:

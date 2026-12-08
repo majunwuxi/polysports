@@ -5,7 +5,7 @@ import signal
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy import select, text
@@ -34,6 +34,23 @@ log = logging.getLogger('polysports.worker')
 IDLE_SECONDS = 15
 HEARTBEAT_SECONDS = 15
 SCHEDULE_SECONDS = 60
+EXTERNAL_SYNC_ACTIVE_SECONDS = 60
+EXTERNAL_SYNC_QUIET_SECONDS = 300
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def is_quiet_hours(now_utc: datetime | None = None) -> bool:
+    """北京时间 00:00~05:00 与 14:00~18:30 为低关注时段，降低外部轮询频率。"""
+    current = now_utc or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    local = current.astimezone(_BEIJING_TZ)
+    minute_of_day = local.hour * 60 + local.minute
+    return (0 <= minute_of_day < 5 * 60) or (14 * 60 <= minute_of_day < 18 * 60 + 30)
+
+
+def external_sync_interval(now_utc: datetime | None = None) -> int:
+    return EXTERNAL_SYNC_QUIET_SECONDS if is_quiet_hours(now_utc) else EXTERNAL_SYNC_ACTIVE_SECONDS
 
 
 class LeaseLost(Exception):
@@ -372,7 +389,7 @@ def main():
     from .wallet_combo_activity import schedule_imported_combo_games, sync_wallet_combos
 
     settings = get_settings()
-    engine = make_engine(settings)
+    engine = make_engine(settings, pool_size=2, max_overflow=2)
     worker_id = uuid.uuid4()
     stopping = threading.Event()
 
@@ -381,8 +398,8 @@ def main():
 
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
-    last_heartbeat = last_schedule = -float('inf')
-    client = httpx.Client()
+    last_heartbeat = last_schedule = last_external_sync = -float('inf')
+    client = httpx.Client(limits=httpx.Limits(max_keepalive_connections=6, max_connections=12))
     try:
         while not stopping.is_set():
             try:
@@ -393,16 +410,21 @@ def main():
                 if now - last_schedule >= SCHEDULE_SECONDS:
                     try:
                         ensure_scheduled(engine)
-                        sync_wallet_combos(engine, settings)
+                    except Exception:
+                        log.exception('scheduler_failed')
+                    last_schedule = now
+                if now - last_external_sync >= external_sync_interval():
+                    try:
+                        sync_wallet_combos(engine, settings, client=client)
                         schedule_imported_combo_games(engine, settings)
                         sync_external_orders(engine, settings)
                     except Exception:
-                        log.exception('scheduler_failed')
+                        log.exception('external_sync_failed')
                     try:
                         reconcile_stuck_redemptions(engine, settings, client=client)
                     except Exception:
                         log.exception('redeem_reconcile_failed')
-                    last_schedule = now
+                    last_external_sync = now
                 worked = process_one(engine, settings, str(worker_id), client=client)
                 from .result_binding import process_pending_binding
 
