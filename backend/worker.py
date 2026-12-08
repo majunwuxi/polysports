@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .database import make_engine
+from .log_redaction import install_log_redaction
 from .models import Game, GameRevision, Job, ResultBindingRequest, SyncRun, WatchedGame
 from .scheduler import (
     claim_next,
@@ -389,6 +390,7 @@ def main():
     from .wallet_combo_activity import schedule_imported_combo_games, sync_wallet_combos
 
     settings = get_settings()
+    install_log_redaction(settings)
     engine = make_engine(settings, pool_size=2, max_overflow=2)
     worker_id = uuid.uuid4()
     stopping = threading.Event()

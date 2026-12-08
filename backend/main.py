@@ -32,6 +32,7 @@ from . import (
 )
 from .config import get_settings
 from .database import make_engine
+from .log_redaction import install_log_redaction
 
 logger = logging.getLogger("polysports")
 
@@ -139,6 +140,7 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         settings = get_settings()
+        install_log_redaction(settings)
         app.state.settings = settings
         app.state.engine = make_engine(settings)
         combo_lock = None
