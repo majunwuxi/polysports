@@ -5,21 +5,24 @@ import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from typing import Literal
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import exists, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import auth
+from .close_policy import score_verified_clause
 from .markets import begin_refresh, refresh_game, trading_blockers, valid_link
 from .models import (
     AuditEvent,
+    ComboFill,
     ComboLeg,
+    ComboRFQ,
     FootballDisplaySettings,
     Game,
     League,
@@ -29,8 +32,10 @@ from .models import (
     PolyEvent,
     PolyMarket,
     Team,
+    TradeFill,
     TradeIntent,
 )
+from .pnl import confirmed_cost
 from .prefetch import objects_by_id, rows_by_attr
 from .scheduler import db_now
 from .sports_api import football_competition_options, game_data, game_prefetch
@@ -541,6 +546,214 @@ def wallets(request: Request):
                 }
                 for w in request.app.state.settings.wallets
             ]
+        },
+    )
+
+
+def _dec(value) -> Decimal | None:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return number if number.is_finite() else None
+
+
+def _fmt_money(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 60
+        rounded = value.quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
+    text = format(rounded, 'f')
+    return (text.rstrip('0').rstrip('.') if '.' in text else text) or '0'
+
+
+def _unsettled_stake_total(db: Session) -> Decimal:
+    total = Decimal(0)
+
+    single_rows = list(
+        db.scalars(
+            select(TradeIntent).where(
+                TradeIntent.side == 'BUY',
+                or_(
+                    TradeIntent.state.notin_(('rejected', 'cancelled')),
+                    (TradeIntent.state == 'cancelled') & (TradeIntent.matched_size > 0),
+                ),
+                ~exists(select(Game.id).where(Game.id == TradeIntent.game_id, score_verified_clause(Game))),
+                ~exists(
+                    select(PolyMarket.id)
+                    .join(MarketLink, MarketLink.market_id == PolyMarket.id)
+                    .where(MarketLink.id == TradeIntent.market_link_id, PolyMarket.accepting_orders.is_(False))
+                ),
+            )
+        )
+    )
+    if single_rows:
+        single_ids = [row.id for row in single_rows]
+        fills_by_intent = rows_by_attr(db, TradeFill, 'intent_id', single_ids)
+        close_children = list(
+            db.scalars(
+                select(TradeIntent).where(
+                    TradeIntent.parent_trade_id.in_(single_ids),
+                    TradeIntent.side == 'SELL',
+                    TradeIntent.matched_size > 0,
+                    TradeIntent.state.in_(('filled', 'partially_filled', 'cancelled')),
+                )
+            )
+        )
+        closed_by_parent: dict[uuid.UUID, Decimal] = {}
+        for child in close_children:
+            if child.parent_trade_id is None:
+                continue
+            closed = _dec(child.matched_size) or Decimal(0)
+            closed_by_parent[child.parent_trade_id] = closed_by_parent.get(child.parent_trade_id, Decimal(0)) + closed
+        for intent in single_rows:
+            fills = [
+                {'size': fill.size, 'price': fill.price, 'status': fill.status}
+                for fill in fills_by_intent.get(intent.id, [])
+            ]
+            matched = _dec(intent.matched_size)
+            requested = _dec(intent.requested_size) or Decimal(0)
+            limit_price = _dec(intent.limit_price) or Decimal(0)
+            exact = confirmed_cost(fills, intent.matched_size)
+            if exact is not None:
+                cost = exact
+            elif matched is not None and matched > 0:
+                cost = matched * limit_price
+            else:
+                cost = requested * limit_price
+            total_shares = matched if matched is not None and matched > 0 else requested
+            closed_shares = closed_by_parent.get(intent.id, Decimal(0))
+            if closed_shares > 0 and total_shares > 0:
+                remaining_ratio = max(Decimal(0), (total_shares - closed_shares) / total_shares)
+                cost *= remaining_ratio
+            total += max(Decimal(0), cost)
+
+    combo_rows = list(
+        db.scalars(
+            select(ComboRFQ).where(
+                ComboRFQ.direction == 'BUY',
+                ComboRFQ.state.notin_(('rejected', 'failed', 'expired')),
+                ComboRFQ.position_closed_at.is_(None),
+                ~exists(
+                    select(ComboLeg.id)
+                    .join(Game, Game.id == ComboLeg.game_id)
+                    .where(ComboLeg.rfq_id == ComboRFQ.id, score_verified_clause(Game))
+                ),
+                ~exists(
+                    select(ComboLeg.id)
+                    .join(MarketLink, MarketLink.market_id == ComboLeg.market_link_id)
+                    .join(PolyMarket, PolyMarket.id == MarketLink.market_id)
+                    .where(ComboLeg.rfq_id == ComboRFQ.id, PolyMarket.accepting_orders.is_(False))
+                ),
+            )
+        )
+    )
+    if combo_rows:
+        combo_ids = [row.id for row in combo_rows]
+        fills_by_combo = {
+            fill.rfq_id: fill
+            for fill in db.scalars(
+                select(ComboFill).where(ComboFill.rfq_id.in_(combo_ids), ComboFill.state == 'confirmed')
+            )
+        }
+        combo_closes = list(
+            db.scalars(
+                select(ComboRFQ).where(
+                    ComboRFQ.parent_combo_id.in_(combo_ids),
+                    ComboRFQ.direction == 'SELL',
+                    ComboRFQ.state == 'confirmed',
+                )
+            )
+        )
+        closed_combo_shares: dict[uuid.UUID, Decimal] = {}
+        for child in combo_closes:
+            if child.parent_combo_id is None:
+                continue
+            qty = _dec(child.quantity)
+            if qty is not None and qty > 0:
+                closed_combo_shares[child.parent_combo_id] = (
+                    closed_combo_shares.get(child.parent_combo_id, Decimal(0)) + qty
+                )
+        for row in combo_rows:
+            fill = fills_by_combo.get(row.id)
+            fill_cost = _dec(fill.cost) if fill is not None else None
+            fill_size = _dec(fill.size) if fill is not None else None
+            cost = (
+                fill_cost
+                if fill_cost is not None
+                else (_dec(row.quote_required) if row.quote_required is not None else (_dec(row.quantity) or Decimal(0)))
+            )
+            total_shares = (
+                fill_size
+                if fill_size is not None
+                else (_dec(row.quote_receive) if row.quote_receive is not None else (_dec(row.quantity) or Decimal(0)))
+            )
+            closed_shares = closed_combo_shares.get(row.id, Decimal(0))
+            if closed_shares > 0 and total_shares > 0:
+                remaining_ratio = max(Decimal(0), (total_shares - closed_shares) / total_shares)
+                cost *= remaining_ratio
+            total += max(Decimal(0), cost)
+
+    return total
+
+
+def _wallet_collateral_balance(settings, wallet) -> Decimal | None:
+    balance: Decimal | None = None
+    availability = 'unknown'
+    if wallet.credential_ref and wallet.credential_ref in settings.wallet_credentials:
+        try:
+            from .trading_gateway import Gateway
+
+            gateway = Gateway(settings, wallet)
+            with gateway:
+                status = gateway.wallet_status()
+            availability = 'allowed'
+            balance = _dec(status.get('collateral_balance'))
+        except Exception:
+            if 'gateway' in locals() and getattr(gateway, 'geography_verified', False):
+                availability = 'allowed'
+    if (
+        balance is None
+        and availability == 'allowed'
+        and wallet.wallet_type == 'DEPOSIT_WALLET'
+        and settings.polygon_rpc_url
+    ):
+        from .combo_gateway import combo_wallet_balance
+
+        try:
+            balance = _dec(combo_wallet_balance(settings, wallet))
+        except Exception:
+            pass
+    return balance
+
+
+@router.get('/wallets/summary')
+def wallets_summary(request: Request):
+    settings = request.app.state.settings
+    configured = list(settings.wallets)
+    balance_total: Decimal | None = Decimal(0) if configured else None
+    ok_count = 0
+    for wallet in configured:
+        bal = _wallet_collateral_balance(settings, wallet)
+        if bal is not None:
+            ok_count += 1
+            if balance_total is not None:
+                balance_total += bal
+    if configured and ok_count == 0:
+        balance_total = None
+    with Session(request.app.state.engine) as db:
+        unsettled = _unsettled_stake_total(db)
+    total_assets = (balance_total + unsettled) if balance_total is not None else None
+    return ok(
+        request,
+        {
+            'wallet_count': len(configured),
+            'balance': _fmt_money(balance_total),
+            'balance_complete': bool(configured) and ok_count == len(configured),
+            'unsettled_stake': _fmt_money(unsettled),
+            'total_assets': _fmt_money(total_assets),
+            'checked_at': datetime.now(UTC).isoformat(),
         },
     )
 

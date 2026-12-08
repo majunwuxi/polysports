@@ -549,3 +549,113 @@ button.calendar-cell:hover { border-color: #b9cdc1; }
   font-variant-numeric: tabular-nums;
 }
 
+/* 顶部资产汇总与侧边栏分组精细化 */
+.topbar-assets {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid #dbe8e0;
+  border-radius: 999px;
+  background: #f3f8f5;
+  color: #2c4a3d;
+  font-size: 12.5px;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+  transition: background .15s, border-color .15s;
+}
+.topbar-assets:hover {
+  background: #e6f2eb;
+  border-color: #b4d5c2;
+}
+.topbar-assets strong {
+  color: #17694f;
+  font-weight: 800;
+}
+.topbar-assets small {
+  color: #6b8175;
+  font-size: 11px;
+  font-weight: 600;
+}
+.topbar-assets-sep { color: #b5c7bc; }
+@media (max-width: 760px) {
+  .workspace-top { flex-wrap: wrap; gap: 10px; }
+  .account { flex-wrap: wrap; gap: 10px; }
+  .topbar-assets { font-size: 12px; padding: 5px 10px; }
+}
+
+.sidebar .sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 14px;
+  margin-top: 24px;
+}
+.sidebar .nav-group { display: grid; gap: 3px; }
+.sidebar .nav-label {
+  font-size: 10.5px;
+  letter-spacing: .12em;
+  color: #96a59c;
+  margin: 0 10px 4px;
+  font-weight: 700;
+}
+.sidebar .nav-group-label {
+  font-size: 10.5px;
+  letter-spacing: .08em;
+  color: #96a59c;
+  margin: 2px 10px 4px;
+  font-weight: 700;
+}
+.sidebar nav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 11px;
+  border-radius: 9px;
+  color: #35594c;
+  text-decoration: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: background .15s, color .15s;
+}
+.sidebar nav a:hover { background: #f2f7f4; color: #176348; }
+.sidebar nav a.router-link-exact-active,
+.sidebar nav a.router-link-active {
+  background: #eaf5ee;
+  color: #17694f;
+  font-weight: 700;
+}
+.sidebar nav .nav-link-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+.sidebar nav .nav-icon { width: 15px; height: 15px; flex: none; opacity: .82; }
+.sidebar nav .nav-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #17694f;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.sidebar .sidebar-bottom {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid #edf2ee;
+  display: grid;
+  gap: 3px;
+}
+@media (max-width: 760px) {
+  .sidebar .sidebar-nav { margin-top: 8px; }
+  .sidebar .sidebar-bottom { margin-top: 8px; }
+}
+
