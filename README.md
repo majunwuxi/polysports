@@ -118,3 +118,38 @@ npm test
 npm run build
 npm run test:browser
 ```
+
+---
+
+## 服务器部署区域与推荐配置
+
+本系统建议部署在 **Polymarket 开放区域** 内的服务器中。部署前可在服务器终端运行以下命令检测当前出口 IP 是否可用：
+
+```bash
+curl -s https://polymarket.com/api/geoblock | jq
+```
+
+若返回如下结果（核心看 `"blocked": false`），说明该服务器所在地区不受限制，可以正常部署并运行本项目：
+
+```json
+{
+  "blocked": false,
+  "ip": "93.177.x.x",
+  "country": "TR",
+  "region": "34"
+}
+```
+
+### 开发者推荐服务器
+
+作为开发者，本人实际将本项目部署在 **Genixnode.com** 位于土耳其（`TR`）的 VPS 上，性价比与稳定性都非常适合长期运行。点击下方图标即可前往注册：
+
+<a href="https://genixnode.com/billing/aff.php?aff=38"><img src="docs/assets/genixnode.png" alt="Genixnode" width="240" /></a>
+
+| 配置项 | 规格 |
+|---|---|
+| CPU | 2 vCPU（Xeon Platinum 8180） |
+| 内存 | 4 GiB 总量 |
+| 磁盘 | 40 GB |
+| 参考价格 | $2.99 USD / 月 |
+
