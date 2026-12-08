@@ -467,7 +467,13 @@ onDeactivated(() => {
               <time>{{ formatDateTime(game.starts_at) }} UTC+8</time>
             </div>
             <h2 class="quick-combo-matchup">
-              {{ teamName(game.home_team) }} <span class="quick-combo-vs">VS</span> {{ teamName(game.away_team) }}
+              <RouterLink
+                class="quick-combo-matchup-link"
+                :to="{ path: '/sports/' + game.sport, query: { game: game.id } }"
+                title="打开比赛详情"
+              >
+                {{ teamName(game.home_team) }} <span class="quick-combo-vs">VS</span> {{ teamName(game.away_team) }}
+              </RouterLink>
             </h2>
           </header>
 

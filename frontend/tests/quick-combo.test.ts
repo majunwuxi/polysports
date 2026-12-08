@@ -25,6 +25,7 @@ const router = createRouter({
   routes: [
     { path: '/quick-combo', component: QuickCombo },
     { path: '/combos', component: { template: '<div>组合页</div>' } },
+    { path: '/sports/:sport(football|nba)', component: { template: '<div>赛事中心</div>' } },
   ],
 })
 
@@ -256,6 +257,68 @@ describe('快速组合时间窗与页面交互', () => {
     await flushPromises()
     expect(view.text()).toContain('湖人')
     expect(view.text()).toContain('胜负')
+
+    const nbaLink = view.get('a.quick-combo-matchup-link')
+    expect(nbaLink.attributes('href')).toBe('/sports/nba?game=g-nba-1')
+
+    view.unmount()
+  })
+
+  it('比赛卡片队名超链接点击后跳转到对应赛事中心并携带 game 参数打开详情', async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url.startsWith('/api/v1/quick-combo/games?sport=football')) {
+        return Promise.resolve(
+          json({
+            observed_at: '2026-12-08T00:25:00Z',
+            failed_count: 0,
+            items: [
+              {
+                id: 'g-fb-link',
+                provider: 'polymarket',
+                sport: 'football',
+                starts_at: '2026-12-08T01:30:00Z',
+                status: 'scheduled',
+                home_team: team('AEK', '雅典AEK'),
+                away_team: team('Galatasaray', '加拉塔萨雷'),
+                league: { name: '欧冠' },
+                events: [
+                  {
+                    id: 'ev-1',
+                    title: 'AEK vs Galatasaray',
+                    slug: 'aek-galatasaray',
+                    markets: [
+                      {
+                        id: 'm-ml',
+                        group: 'AEK',
+                        question: 'AEK win?',
+                        type: 'moneyline',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [{ label: 'Yes', price: '0.395', has_filled_order: false }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      }
+      return Promise.resolve(json({}))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = mount(QuickCombo, { global: { plugins: [router] } })
+    await flushPromises()
+
+    const link = view.get('a.quick-combo-matchup-link')
+    expect(link.text()).toContain('雅典AEK')
+    expect(link.text()).toContain('加拉塔萨雷')
+    expect(link.attributes('href')).toBe('/sports/football?game=g-fb-link')
+
+    await link.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/sports/football?game=g-fb-link')
 
     view.unmount()
   })

@@ -141,6 +141,17 @@ function mergeSilentGames(existing: Game[], incoming: Game[], preserveExtra: boo
   })
 }
 
+async function openRequestedGame(expectedSport: string) {
+  const gameId = typeof route.query.game === 'string' ? route.query.game : ''
+  if (!gameId || detail.value?.id === gameId) return
+  const target =
+    games.value.find(game => game.id === gameId) ??
+    (await api('/games/' + encodeURIComponent(gameId)).catch(() => null))
+  if (target && route.query.game === target.id && sport() === expectedSport) {
+    void showDetail(target)
+  }
+}
+
 async function load(append=false, silent=false) {
   const revision = ++loadRevision
   const currentSport = sport()
@@ -175,10 +186,7 @@ async function load(append=false, silent=false) {
       loadedSport = currentSport
     }
     if (!silent) {
-      if(!append && typeof route.query.game==='string' && detail.value?.id!==route.query.game){
-        const target=games.value.find(game=>game.id===route.query.game) ?? await api('/games/'+encodeURIComponent(route.query.game)).catch(()=>null)
-        if(target && route.query.game===target.id && String(route.params.sport)===query.get('sport'))void showDetail(target)
-      }
+      if(!append) void openRequestedGame(currentSport)
       if(route.hash==='#binding-summary')void nextTick(()=>document.getElementById('binding-summary')?.scrollIntoView?.())
     }
   } catch {
@@ -461,6 +469,9 @@ onActivated(()=>{
   lastLoadedRouteKey.value = currentRouteKey()
   void load(false, silent)
   void loadBindingSummary(silent)
+  if (silent && typeof route.query.game === 'string' && route.query.game) {
+    void openRequestedGame(sport())
+  }
 })
 onDeactivated(()=>{
   isActive=false

@@ -264,4 +264,55 @@ describe('赛事中心 30 秒后台无感刷新与驻留体验', () => {
 
     view.unmount()
   })
+
+  it('已缓存的 KeepAlive 赛事中心切回并携带 ?game= 参数时也能打开比赛详情弹窗', async () => {
+    const g1 = makeGame('1', 'scheduled', null, null)
+    const fetchMock = vi.fn((url: string) => {
+      if (url.startsWith('/api/v1/games?')) {
+        return Promise.resolve(json({ items: [g1], next_cursor: null }))
+      }
+      if (url === '/api/v1/games/1') return Promise.resolve(json({ ...g1, recent_revisions: [] }))
+      if (url === '/api/v1/games/1/live-markets') {
+        return Promise.resolve(json({ match_status: 'source_identity', observed_at: '2026-11-29T09:00:00Z', events: [] }))
+      }
+      if (url === '/api/v1/games/1/result-binding') return Promise.resolve(json(null))
+      if (url.startsWith('/api/v1/trade-intents') || url.startsWith('/api/v1/combo-rfqs') || url.startsWith('/api/v1/wallet-combo-activity')) {
+        return Promise.resolve(json({ items: [] }))
+      }
+      if (url.includes('/sync-runs')) return Promise.resolve(json({ items: [] }))
+      if (url.startsWith('/api/v1/result-bindings/summary')) {
+        return Promise.resolve(
+          json({
+            sport: 'football',
+            as_of: '2026-11-29T09:00:00Z',
+            totals: { total: 0, bound: 0, pending: 0, needs_review: 0, unbound: 0, ready_to_confirm: 0 },
+            items: [],
+            has_more: false,
+          }),
+        )
+      }
+      return Promise.resolve(json(null))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = mount(Shell, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(view.findAll('.game-card')).toHaveLength(1)
+
+    // 先切走让 SportsCenter 进入 KeepAlive 缓存
+    await router.push('/combos')
+    await flushPromises()
+    expect(view.text()).toContain('模拟组合页')
+
+    // 携带 ?game=1 返回赛事中心，应自动打开比赛详情弹窗
+    await router.push('/sports/football?game=1')
+    await flushPromises()
+
+    const dialog = view.get('dialog.game-dialog')
+    expect((dialog.element as HTMLDialogElement).open).toBe(true)
+    expect(dialog.text()).toContain('主队1')
+    expect(dialog.text()).toContain('客队1')
+
+    view.unmount()
+  })
 })

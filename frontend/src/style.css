@@ -523,6 +523,17 @@ button.calendar-cell:hover { border-color: #b9cdc1; }
 .quick-combo-league { color: #227359; font-weight: 700; }
 .quick-combo-matchup { margin: 0; font-size: 17px; color: #19342c; }
 .quick-combo-vs { margin: 0 4px; font-size: 12px; font-weight: 800; color: #8fa397; }
+.quick-combo-matchup-link {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px dashed transparent;
+  transition: color .15s, border-color .15s;
+}
+.quick-combo-matchup-link:hover,
+.quick-combo-matchup-link:focus-visible {
+  color: #17694f;
+  border-bottom-color: #17694f;
+}
 .quick-combo-groups { display: grid; gap: 14px; }
 .quick-combo-group h3 { margin: 0 0 8px; font-size: 13px; font-weight: 700; color: #2b5040; }
 .quick-combo-markets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; }
