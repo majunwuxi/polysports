@@ -29,7 +29,14 @@
 set -Eeuo pipefail
 
 REPO_DIR=${POLYSPORTS_REPO_DIR:-/opt/polysports-src}
-APP_DIR=$REPO_DIR/polysports
+if [ -d "$REPO_DIR/polysports/.git" ]; then
+  REPO_DIR="$REPO_DIR/polysports"
+  APP_DIR="$REPO_DIR"
+elif [ -d "$REPO_DIR/polysports" ]; then
+  APP_DIR="$REPO_DIR/polysports"
+else
+  APP_DIR="$REPO_DIR"
+fi
 FRONTEND_DIR=$APP_DIR/frontend
 DIST_LIVE=$FRONTEND_DIR/dist
 BUILD_ROOT=${POLYSPORTS_BUILD_ROOT:-/opt/polysports-build}
