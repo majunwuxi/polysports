@@ -5,7 +5,8 @@ import Combos from '../src/views/Combos.vue'
 
 // 全部为模拟数据，fetch 不连接真实交易服务。
 const json=(body:unknown,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body}) as Response
-const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:Combos}]})
+const stub={template:'<div />'}
+const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:Combos},{path:'/sports/football',component:stub},{path:'/sports/nba',component:stub},{path:'/quick-combo',component:stub}]})
 const wallet={id:'mock-wallet',label:'模拟钱包',wallet_address:'mock'}
 const placed=(state:string,extra:Record<string,unknown>={})=>({id:'mock-rfq',state,direction:'BUY',quantity:'1',wallet_address:'mock',error_code:null,created_at:'2026-11-18T14:30:00Z',updated_at:'2026-11-18T14:30:00Z',legs:[],quote:{id:'mock-quote',expires_at:new Date(Date.now()+60_000).toISOString(),price:'0.5',total_required:'1',net_receive:'2'},...extra})
 
@@ -134,5 +135,29 @@ describe('组合一键下单反馈（模拟接口）',()=>{
     expect(view.text()).toContain('组合报价')
     expect(view.text()).not.toContain('成交报价')
     view.unmount()
+  })
+  it('下单清空选单后展示前往足球、NBA与快速组合快捷入口，单腿提示也包含快速组合入口',async()=>{
+    twoLegs()
+    const {view}=setup(()=>Promise.resolve(json({data:placed('executing')})))
+    await flushPromises()
+    await submit(view)
+    const emptyLinks=view.findAll('.combo-empty-links a')
+    expect(emptyLinks.map(link=>[link.attributes('href'),link.text()])).toEqual([
+      ['/sports/football','前往足球赛事 ↗'],
+      ['/sports/nba','前往 NBA 赛事 ↗'],
+      ['/quick-combo','前往快速组合 ↗'],
+    ])
+    view.unmount()
+
+    localStorage.setItem('polysports_combo_legs',JSON.stringify([{label:'模拟一',market_link_id:'m1',outcome_id:'o1'}]))
+    const {view:oneLegView}=setup(()=>Promise.resolve(json({data:placed('executing')})))
+    await flushPromises()
+    const inlineLinks=oneLegView.findAll('.combo-inline-jumps a')
+    expect(inlineLinks.map(link=>[link.attributes('href'),link.text()])).toEqual([
+      ['/sports/football','去选足球'],
+      ['/sports/nba','去选 NBA'],
+      ['/quick-combo','去快速组合'],
+    ])
+    oneLegView.unmount()
   })
 })

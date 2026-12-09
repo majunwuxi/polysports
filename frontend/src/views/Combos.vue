@@ -576,6 +576,7 @@ onUnmounted(() => {
               <div class="combo-empty-links">
                 <RouterLink to="/sports/football" class="combo-jump-pill">前往足球赛事 <span>↗</span></RouterLink>
                 <RouterLink to="/sports/nba" class="combo-jump-pill">前往 NBA 赛事 <span>↗</span></RouterLink>
+                <RouterLink to="/quick-combo" class="combo-jump-pill">前往快速组合 <span>↗</span></RouterLink>
               </div>
             </div>
 
@@ -616,6 +617,8 @@ onUnmounted(() => {
                 <RouterLink to="/sports/football">去选足球</RouterLink>
                 <span>·</span>
                 <RouterLink to="/sports/nba">去选 NBA</RouterLink>
+                <span>·</span>
+                <RouterLink to="/quick-combo">去快速组合</RouterLink>
               </div>
             </div>
           </div>
