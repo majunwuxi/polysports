@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Body, Request
@@ -12,17 +13,22 @@ from sqlalchemy.orm import Session
 
 from . import auth
 from .email_notifications import (
+    ORDER_EMAIL_SUBJECT,
     TEST_EMAIL_SUBJECT,
     EmailConfigError,
     EmailRuntimeConfig,
     decrypt_smtp_password,
     encrypt_smtp_password,
+    load_email_settings,
     public_email_settings,
+    record_order_email_sent,
+    render_combo_order_email,
+    render_single_order_email,
     render_test_email,
     send_email,
     validate_email_config,
 )
-from .models import AuditEvent, EmailNotificationSettings
+from .models import AuditEvent, ComboRFQ, EmailNotificationSettings, TradeIntent
 
 logger = logging.getLogger('polysports.email_api')
 
@@ -222,3 +228,88 @@ def test_email_notification_settings(
         reason = type(exc).__name__
         return auth.error(request, 502, 'EMAIL_SEND_FAILED', f'测试邮件发送失败：{reason}，请检查发信服务器、端口、加密方式与账号密码')
     return ok(request, {'sent': True, 'recipient_email': ', '.join(config.recipients)})
+
+
+def _send_manual_order_email(
+    request: Request,
+    *,
+    entity_type: str,
+    entity_id: uuid.UUID,
+    model_cls,
+    missing_msg: str,
+    serialize_fn,
+    render_fn,
+):
+    with Session(request.app.state.engine) as db:
+        row = db.get(model_cls, entity_id)
+        if row is None:
+            return auth.error(request, 404, 'NOT_FOUND', missing_msg)
+        config = load_email_settings(db, request.app.state.settings, require_enabled=False)
+        if config is None:
+            return auth.error(
+                request,
+                422,
+                'EMAIL_NOT_CONFIGURED',
+                '请先在「系统管理 / 下单邮件通知」中配置收件人邮箱和发信服务',
+            )
+        payload = serialize_fn(db, row)
+
+    text_body, html_body = render_fn(payload)
+    try:
+        send_email(config, subject=ORDER_EMAIL_SUBJECT, text_body=text_body, html_body=html_body)
+    except Exception as exc:
+        logger.warning(
+            'manual_order_email_failed entity_type=%s entity_id=%s error=%s',
+            entity_type,
+            entity_id,
+            type(exc).__name__,
+        )
+        return auth.error(
+            request,
+            502,
+            'EMAIL_SEND_FAILED',
+            f'订单邮件发送失败：{type(exc).__name__}，请检查发信服务配置',
+        )
+
+    actor_id = getattr(request.state, 'admin_session', None)
+    admin_id = actor_id['admin_id'] if isinstance(actor_id, dict) else None
+    with Session(request.app.state.engine) as db, db.begin():
+        record_order_email_sent(
+            db,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            recipients=config.recipients,
+            actor_id=admin_id,
+            trigger='manual',
+        )
+    return ok(request, {'sent': True, 'recipient_email': ', '.join(config.recipients)})
+
+
+@router.post('/trade-intents/{intent_id}/send-email')
+def send_single_order_email(request: Request, intent_id: uuid.UUID):
+    from .trading import as_data
+
+    return _send_manual_order_email(
+        request,
+        entity_type='trade_intent',
+        entity_id=intent_id,
+        model_cls=TradeIntent,
+        missing_msg='订单不存在',
+        serialize_fn=lambda db, row: as_data(row, db),
+        render_fn=render_single_order_email,
+    )
+
+
+@router.post('/combo-rfqs/{combo_id}/send-email')
+def send_combo_order_email(request: Request, combo_id: uuid.UUID):
+    from .combo_api import combo_data_one
+
+    return _send_manual_order_email(
+        request,
+        entity_type='combo_rfq',
+        entity_id=combo_id,
+        model_cls=ComboRFQ,
+        missing_msg='组合订单不存在',
+        serialize_fn=combo_data_one,
+        render_fn=render_combo_order_email,
+    )

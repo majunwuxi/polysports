@@ -247,6 +247,7 @@
 .order-actions .redeem-button{background:#d6336c;color:#fff;border:0;border-radius:999px;padding:5px 14px;font-weight:700;font-size:13px}
 .order-actions .redeem-button:hover:not(:disabled){background:#b92559}
 .order-actions .redeem-button:disabled{background:#d6336c;color:#fff;opacity:.5}
+.order-actions .text-button.email-sent-btn,.order-actions .text-button.email-sent-btn:disabled{background:#e5e7eb;border:1px solid #d1d5db;border-radius:999px;padding:4px 12px;color:#6b7280;cursor:default;text-decoration:none}
 .redeem-state{display:inline-block;padding:4px 10px;border-radius:999px;background:#f8dbe7;color:#8c2f56;font-size:12px;font-weight:700}
 .redeem-state-warn{background:#fff2e2;color:#9a651a}
 .redeem-error{margin:8px 0 0;padding:9px 12px;border:1px solid #efc7d5;border-radius:9px;background:#fff7fa;color:#8c2f56;font-size:13px;font-weight:600;line-height:1.55}

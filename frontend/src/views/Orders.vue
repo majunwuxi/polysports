@@ -282,6 +282,26 @@ async function loadComboResolution(id:string){
   }catch(e){if(revision===comboResolutionRevision)message.value=e instanceof Error?e.message:'组合胜负核对失败'}
 }
 const buyNote=(c:any)=>({quote_rebuilt:'金额按签名报价重建，标「约」为估算值。',quote_partial:'报价字段不完整，金额待核实。',unavailable:'缺少可核实数据，金额不做猜测。'} as Record<string,string>)[c?.buy_summary?.basis]||''
+const emailBusy=ref<string|null>(null),emailSentMap=ref<Record<string,boolean>>({})
+const emailKey=(kind:'single'|'combo',id:string)=>kind+':'+id
+const isEmailSent=(kind:'single'|'combo',item:any)=>Boolean(item?.email_sent||emailSentMap.value[emailKey(kind,item?.id)])
+async function sendOrderEmail(kind:'single'|'combo',item:any){
+  const key=emailKey(kind,item.id)
+  if(isEmailSent(kind,item)||emailBusy.value)return
+  emailBusy.value=key
+  message.value=''
+  try{
+    const path=kind==='single'?'/trade-intents/'+item.id+'/send-email':'/combo-rfqs/'+item.id+'/send-email'
+    const data=await api(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:'{}'})
+    emailSentMap.value={...emailSentMap.value,[key]:true}
+    item.email_sent=true
+    message.value='订单邮件已发送至 '+(data?.recipient_email||'指定邮箱')+'。'
+  }catch(e){
+    message.value=e instanceof Error?e.message:'订单邮件发送失败，请检查系统管理中的发信设置。'
+  }finally{
+    emailBusy.value=null
+  }
+}
 async function loadAndFocus(){
   await refreshAll()
   if(route.hash.startsWith('#trade-'))document.getElementById(route.hash.slice(1))?.scrollIntoView?.()
@@ -328,6 +348,7 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
           <button v-else class="text-button" disabled :title="closeHint(order)">{{!order.game_id?'未关联赛事 · 不可平仓':order.close_blocked?'已结算 · 不可平仓':'立即平仓'}}</button>
           <button v-if="order.external_order_id" class="text-button" @click="loadFills(order.id)">查询成交记录</button>
           <button v-if="order.game_id" class="text-button" @click="loadResolution(order.id)">核对赛果和市场结算</button>
+          <button type="button" :class="['text-button',{'email-sent-btn':isEmailSent('single',order)}]" :disabled="isEmailSent('single',order)||emailBusy===emailKey('single',order.id)" @click="sendOrderEmail('single',order)">{{isEmailSent('single',order)?'已发送邮件':emailBusy===emailKey('single',order.id)?'发送中…':'发送邮件'}}</button>
           <details class="more-actions"><summary>更多</summary><div>
             <button v-if="order.source!=='external'" class="text-button" @click="action(order.id,'reconcile')">安排只读对账</button>
             <button v-if="order.state==='unknown' && !order.external_order_id" class="text-button" @click="findCandidates(order.id)">查找相似未完成订单</button>
@@ -388,6 +409,7 @@ onActivated(()=>{if(!activated){activated=true;return}void loadAndFocus()})
           <RouterLink v-if="combo.direction==='BUY' && combo.state==='confirmed' && !combo.close_blocked" class="text-button" :to="{path:'/combos',query:{close:combo.id}}">立即平仓</RouterLink>
           <button v-else class="text-button" disabled :title="closeHint(combo)">{{combo.close_blocked?'已结算 · 不可平仓':'立即平仓'}}</button>
           <button class="text-button" @click="loadComboResolution(combo.id)">核对组合赛果和市场结算</button>
+          <button type="button" :class="['text-button',{'email-sent-btn':isEmailSent('combo',combo)}]" :disabled="isEmailSent('combo',combo)||emailBusy===emailKey('combo',combo.id)" @click="sendOrderEmail('combo',combo)">{{isEmailSent('combo',combo)?'已发送邮件':emailBusy===emailKey('combo',combo.id)?'发送中…':'发送邮件'}}</button>
           <details class="more-actions"><summary>更多</summary><div>
             <details class="detail-box"><summary>逐腿与报价明细</summary>
               <ComboLegDetails :combo="combo" />

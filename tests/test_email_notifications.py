@@ -445,3 +445,137 @@ def test_order_endpoints_trigger_async_email_only_on_created_success(monkeypatch
     resp_accept = combo_api.accept_combo(req, combo_id, combo_api.AcceptBody(quote_id=quote_id))
     assert resp_accept.status_code == 202
     assert len(dispatched) == 3 and dispatched[2][0] == 'combo'
+
+
+def test_manual_order_send_email_endpoints_and_audit_tracking(monkeypatch):
+    from backend import email_notifications, trading
+    from backend.models import ComboRFQ, TradeIntent
+
+    req = _make_request()
+    secret = req.app.state.settings.auth_secret.get_secret_value()
+    intent_id = uuid.uuid4()
+    combo_id = uuid.uuid4()
+
+    settings_row = EmailNotificationSettings(
+        id=1,
+        enabled=False,
+        recipient_email='dest@example.com',
+        smtp_host='smtp.qq.com',
+        smtp_port=465,
+        smtp_security='ssl',
+        smtp_username='bot@qq.com',
+        smtp_password_enc=encrypt_smtp_password(secret, 'pw123'),
+        from_email='bot@qq.com',
+        from_name='PolySports',
+    )
+    store: dict[tuple, object] = {
+        (TradeIntent, intent_id): SimpleNamespace(id=intent_id),
+        (ComboRFQ, combo_id): SimpleNamespace(id=combo_id),
+        (EmailNotificationSettings, 1): settings_row,
+    }
+    recorded_audits: list[AuditEvent] = []
+
+    class FakeSession:
+        def __init__(self, engine):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def begin(self):
+            return self
+
+        def get(self, model, ident):
+            return store.get((model, ident))
+
+        def add(self, obj):
+            if isinstance(obj, AuditEvent):
+                recorded_audits.append(obj)
+
+    monkeypatch.setattr(email_api, 'Session', FakeSession)
+    monkeypatch.setattr(
+        trading,
+        'as_data',
+        lambda row, db: {
+            'id': str(row.id),
+            'side': 'BUY',
+            'state': 'filled',
+            'game_id': 'g1',
+            'home': '灰熊',
+            'away': '马刺',
+            'market_question': 'Spurs vs. Grizzlies',
+            'outcome_label': 'Spurs',
+            'limit_price': '0.785',
+            'size': '10',
+            'created_at': '2026-12-09T02:20:30+00:00',
+            'starts_at': '2026-12-09T02:30:00+00:00',
+        },
+    )
+    monkeypatch.setattr(
+        combo_api,
+        'combo_data_one',
+        lambda db, row: {
+            'id': str(row.id),
+            'direction': 'BUY',
+            'quantity': '1.270891',
+            'state': 'confirmed',
+            'external_rfq_id': 'rfq-788535',
+            'created_at': '2026-12-09T02:20:30+00:00',
+            'fill_confirmed_at': '2026-12-09T02:20:30+00:00',
+            'leg_count': 3,
+            'buy_summary': {'size': '2.345699', 'price': '0.541796', 'cost': '1.270891', 'estimated': False},
+            'legs': [
+                {
+                    'home': '孟菲斯灰熊',
+                    'away': '圣安东尼奥马刺',
+                    'market_question': 'Spurs vs. Grizzlies',
+                    'outcome_label': 'Spurs',
+                    'reference_price': '0.785',
+                    'starts_at': '2026-12-09T02:30:00+00:00',
+                }
+            ],
+        },
+    )
+
+    # require_enabled=False works even when enabled=False
+    with FakeSession(None) as db:
+        assert email_notifications.load_email_settings(db, req.app.state.settings, require_enabled=True) is None
+        cfg = email_notifications.load_email_settings(db, req.app.state.settings, require_enabled=False)
+        assert cfg is not None and cfg.recipients == ['dest@example.com']
+
+    # Missing order -> 404
+    missing_resp = email_api.send_single_order_email(req, uuid.uuid4())
+    assert isinstance(missing_resp, JSONResponse) and missing_resp.status_code == 404
+
+    # Unconfigured email -> 422
+    store.pop((EmailNotificationSettings, 1))
+    unconfigured_resp = email_api.send_single_order_email(req, intent_id)
+    assert isinstance(unconfigured_resp, JSONResponse) and unconfigured_resp.status_code == 422
+    store[(EmailNotificationSettings, 1)] = settings_row
+
+    # Successful send for single and combo orders
+    sent: list[tuple] = []
+    monkeypatch.setattr(
+        email_api,
+        'send_email',
+        lambda config, *, subject, text_body, html_body: sent.append((config, subject, text_body, html_body)),
+    )
+
+    single_resp = email_api.send_single_order_email(req, intent_id)
+    assert single_resp['data'] == {'sent': True, 'recipient_email': 'dest@example.com'}
+    assert sent[0][1] == ORDER_EMAIL_SUBJECT
+    assert '灰熊 对 马刺' in sent[0][2]
+    assert recorded_audits[-1].action == 'order_email_sent'
+    assert recorded_audits[-1].entity_type == 'trade_intent'
+    assert recorded_audits[-1].entity_id == intent_id
+
+    combo_resp = email_api.send_combo_order_email(req, combo_id)
+    assert combo_resp['data'] == {'sent': True, 'recipient_email': 'dest@example.com'}
+    assert sent[1][1] == ORDER_EMAIL_SUBJECT
+    assert '孟菲斯灰熊 对 圣安东尼奥马刺' in sent[1][2]
+    assert recorded_audits[-1].action == 'order_email_sent'
+    assert recorded_audits[-1].entity_type == 'combo_rfq'
+    assert recorded_audits[-1].entity_id == combo_id

@@ -12,6 +12,7 @@ import secrets
 import smtplib
 import ssl
 import threading
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -19,7 +20,9 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from zoneinfo import ZoneInfo
 
-from .models import EmailNotificationSettings
+from sqlalchemy import select
+
+from .models import AuditEvent, EmailNotificationSettings
 
 logger = logging.getLogger('polysports.email')
 
@@ -236,9 +239,9 @@ def public_email_settings(row: EmailNotificationSettings | None) -> dict:
     }
 
 
-def load_email_settings(db, settings) -> EmailRuntimeConfig | None:
+def load_email_settings(db, settings, *, require_enabled: bool = True) -> EmailRuntimeConfig | None:
     row = db.get(EmailNotificationSettings, 1)
-    if row is None or not row.enabled:
+    if row is None or (require_enabled and not row.enabled):
         return None
     password: str | None = None
     if row.smtp_password_enc:
@@ -263,7 +266,7 @@ def load_email_settings(db, settings) -> EmailRuntimeConfig | None:
     except EmailConfigError:
         return None
     return EmailRuntimeConfig(
-        enabled=True,
+        enabled=bool(row.enabled),
         recipients=validated['recipients'],
         smtp_host=validated['smtp_host'],
         smtp_port=validated['smtp_port'],
@@ -273,6 +276,45 @@ def load_email_settings(db, settings) -> EmailRuntimeConfig | None:
         from_email=validated['effective_from'],
         from_name=validated['from_name'] or 'PolySports',
     )
+
+
+def record_order_email_sent(
+    db,
+    *,
+    entity_type: str,
+    entity_id: uuid.UUID | str,
+    recipients: list[str],
+    actor_id=None,
+    trigger: str = 'auto',
+) -> None:
+    eid = entity_id if isinstance(entity_id, uuid.UUID) else uuid.UUID(str(entity_id))
+    db.add(
+        AuditEvent(
+            actor_id=actor_id,
+            action='order_email_sent',
+            entity_type=entity_type,
+            entity_id=eid,
+            details={
+                'recipient_email': ', '.join(recipients),
+                'trigger': trigger,
+            },
+        )
+    )
+
+
+def sent_email_entity_ids(db, entity_type: str, entity_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    if not entity_ids:
+        return set()
+    rows = db.scalars(
+        select(AuditEvent.entity_id)
+        .where(
+            AuditEvent.action == 'order_email_sent',
+            AuditEvent.entity_type == entity_type,
+            AuditEvent.entity_id.in_(entity_ids),
+        )
+        .distinct()
+    )
+    return {row for row in rows if row is not None}
 
 
 def _short_question(question: object) -> str:
@@ -512,13 +554,39 @@ def send_email(config: EmailRuntimeConfig, *, subject: str, text_body: str, html
             smtp.send_message(msg)
 
 
-def _dispatch_email_thread(config: EmailRuntimeConfig, *, kind: str, target_id: object, text_body: str, html_body: str) -> None:
+def _dispatch_email_thread(
+    engine,
+    config: EmailRuntimeConfig,
+    *,
+    kind: str,
+    entity_type: str,
+    target_id: object,
+    text_body: str,
+    html_body: str,
+) -> None:
     def _worker() -> None:
         try:
             send_email(config, subject=ORDER_EMAIL_SUBJECT, text_body=text_body, html_body=html_body)
             logger.info('order_email_notification_sent kind=%s id=%s', kind, target_id)
         except Exception as exc:
             logger.warning('order_email_notification_failed kind=%s id=%s error=%s', kind, target_id, type(exc).__name__)
+            return
+        if target_id:
+            try:
+                from sqlalchemy.orm import Session
+
+                with Session(engine) as db, db.begin():
+                    record_order_email_sent(
+                        db,
+                        entity_type=entity_type,
+                        entity_id=str(target_id),
+                        recipients=config.recipients,
+                        trigger='auto',
+                    )
+            except Exception as exc:
+                logger.warning(
+                    'order_email_audit_record_failed kind=%s id=%s error=%s', kind, target_id, type(exc).__name__
+                )
 
     thread = threading.Thread(target=_worker, name=f'polysports-email-{kind}', daemon=True)
     thread.start()
@@ -540,7 +608,15 @@ def notify_single_order_async(engine, settings, order_data: dict) -> bool:
     if config is None:
         return False
     text_body, html_body = render_single_order_email(order_data)
-    _dispatch_email_thread(config, kind='single', target_id=order_data.get('id'), text_body=text_body, html_body=html_body)
+    _dispatch_email_thread(
+        engine,
+        config,
+        kind='single',
+        entity_type='trade_intent',
+        target_id=order_data.get('id'),
+        text_body=text_body,
+        html_body=html_body,
+    )
     return True
 
 
@@ -549,5 +625,13 @@ def notify_combo_order_async(engine, settings, combo_data: dict) -> bool:
     if config is None:
         return False
     text_body, html_body = render_combo_order_email(combo_data)
-    _dispatch_email_thread(config, kind='combo', target_id=combo_data.get('id'), text_body=text_body, html_body=html_body)
+    _dispatch_email_thread(
+        engine,
+        config,
+        kind='combo',
+        entity_type='combo_rfq',
+        target_id=combo_data.get('id'),
+        text_body=text_body,
+        html_body=html_body,
+    )
     return True

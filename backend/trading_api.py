@@ -312,9 +312,12 @@ def _fetch_intents_data(db: Session, query: select, limit: int) -> dict:
             )
 
     related = prefetch_intents(db, items)
+    from .email_notifications import sent_email_entity_ids
+
+    sent_ids = sent_email_entity_ids(db, 'trade_intent', [x.id for x in items])
 
     return {
-        'items': [as_data(x, db, fill_map.get(x.id, []), related.get(x.id)) for x in items],
+        'items': [{**as_data(x, db, fill_map.get(x.id, []), related.get(x.id)), 'email_sent': x.id in sent_ids} for x in items],
         'next_cursor': cursor_encode([items[-1].created_at.isoformat(), str(items[-1].id)])
         if len(rows) > limit
         else None,

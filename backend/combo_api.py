@@ -584,11 +584,17 @@ def list_combos(
         rows = list(db.scalars(query.order_by(ComboRFQ.created_at.desc(), ComboRFQ.id.desc()).limit(limit + 1)))
         items = rows[:limit]
         prefetch = combo_prefetch(db, items)
+        from .email_notifications import sent_email_entity_ids
+
+        sent_ids = sent_email_entity_ids(db, 'combo_rfq', [row.id for row in items])
         next_cursor = (
             cursor_encode([items[-1].created_at.isoformat(), str(items[-1].id)]) if len(rows) > limit else None
         )
         return {
-            'data': {'items': [combo_data(db, row, prefetch=prefetch) for row in items], 'next_cursor': next_cursor},
+            'data': {
+                'items': [{**combo_data(db, row, prefetch=prefetch), 'email_sent': row.id in sent_ids} for row in items],
+                'next_cursor': next_cursor,
+            },
             'request_id': request.state.request_id,
         }
 
