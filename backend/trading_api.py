@@ -100,6 +100,7 @@ def submit(request: Request, body: SubmitBody, idempotency_key: str = Header(...
         with Session(request.app.state.engine) as db:
             intent = db.get(TradeIntent, ident)
             data = as_data(intent, db)
+            intent_state = intent.state
             submission = db.scalar(select(TradeSubmission).where(TradeSubmission.intent_id == ident))
             submission_data = (
                 {
@@ -111,10 +112,17 @@ def submit(request: Request, body: SubmitBody, idempotency_key: str = Header(...
                 if submission
                 else None
             )
-            status = 202 if intent.state in ('submitting', 'unknown') else (201 if created else 200)
-            return JSONResponse(
-                status_code=status, content=ok(request, {'intent': data, 'submission': submission_data})
-            )
+            status = 202 if intent_state in ('submitting', 'unknown') else (201 if created else 200)
+        if created and intent_state in ('pending', 'partially_filled', 'filled'):
+            try:
+                from .email_notifications import notify_single_order_async
+
+                notify_single_order_async(request.app.state.engine, request.app.state.settings, data)
+            except Exception:
+                log.exception('order_email_dispatch_failed intent_id=%s', ident)
+        return JSONResponse(
+            status_code=status, content=ok(request, {'intent': data, 'submission': submission_data})
+        )
     except TradingError as exc:
         return error(request, exc)
 

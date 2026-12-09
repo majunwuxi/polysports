@@ -504,6 +504,26 @@ class TradeLimitSettingsRow(Base):
     max_afternoon_usd: Mapped[Decimal | None] = mapped_column(Numeric)
 
 
+class EmailNotificationSettings(Base):
+    __tablename__ = 'email_notification_settings'
+    __table_args__ = (
+        CheckConstraint('id = 1', name='ck_email_notification_singleton'),
+        CheckConstraint("smtp_security IN ('ssl','starttls','none')", name='ck_email_notification_security'),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('false'))
+    recipient_email: Mapped[str | None] = mapped_column(String(320))
+    smtp_host: Mapped[str | None] = mapped_column(String(255))
+    smtp_port: Mapped[int] = mapped_column(Integer, nullable=False, server_default='465')
+    smtp_security: Mapped[str] = mapped_column(String(16), nullable=False, server_default='ssl')
+    smtp_username: Mapped[str | None] = mapped_column(String(320))
+    smtp_password_enc: Mapped[str | None] = mapped_column(Text)
+    from_email: Mapped[str | None] = mapped_column(String(320))
+    from_name: Mapped[str | None] = mapped_column(String(120))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class TradeBudgetReservation(Base):
     __tablename__ = 'trade_budget_reservations'
     __table_args__ = (

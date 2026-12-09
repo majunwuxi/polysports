@@ -237,12 +237,147 @@ async function showRuns(job: Job) {
   }
 }
 
+const emailDefaultSubject = '就在刚刚，我在polymarket投注了我关注的比赛赛事！'
+const emailPresets: Record<string, { host: string; port: number; security: 'ssl' | 'starttls' | 'none' }> = {
+  gmail: { host: 'smtp.gmail.com', port: 465, security: 'ssl' },
+  qq: { host: 'smtp.qq.com', port: 465, security: 'ssl' },
+  '163': { host: 'smtp.163.com', port: 465, security: 'ssl' },
+  zoho: { host: 'smtp.zoho.com', port: 465, security: 'ssl' },
+  outlook: { host: 'smtp.office365.com', port: 587, security: 'starttls' },
+}
+const emailForm = ref({
+  enabled: false,
+  recipient_email: '',
+  smtp_host: '',
+  smtp_port: 465,
+  smtp_security: 'ssl' as 'ssl' | 'starttls' | 'none',
+  smtp_username: '',
+  smtp_password: '',
+  clear_smtp_password: false,
+  from_email: '',
+  from_name: 'PolySports',
+  smtp_password_configured: false,
+  subject: emailDefaultSubject,
+})
+const emailPreset = ref('custom')
+const emailReady = ref(false),
+  emailBusy = ref(false),
+  emailTestBusy = ref(false),
+  emailMessage = ref('')
+
+function inferEmailPreset(host: string, port: number, security: string) {
+  const normalized = host.trim().toLowerCase()
+  for (const [key, item] of Object.entries(emailPresets)) {
+    if (item.host === normalized && item.port === port && item.security === security) return key
+  }
+  return 'custom'
+}
+
+function applyEmailPreset(preset: string) {
+  emailPreset.value = preset
+  const item = emailPresets[preset]
+  if (!item) return
+  emailForm.value.smtp_host = item.host
+  emailForm.value.smtp_port = item.port
+  emailForm.value.smtp_security = item.security
+}
+
+function emailPayload() {
+  return {
+    enabled: emailForm.value.enabled,
+    recipient_email: emailForm.value.recipient_email.trim() || null,
+    smtp_host: emailForm.value.smtp_host.trim() || null,
+    smtp_port: Number(emailForm.value.smtp_port) || 465,
+    smtp_security: emailForm.value.smtp_security,
+    smtp_username: emailForm.value.smtp_username.trim() || null,
+    smtp_password: emailForm.value.smtp_password || null,
+    clear_smtp_password: emailForm.value.clear_smtp_password,
+    from_email: emailForm.value.from_email.trim() || null,
+    from_name: emailForm.value.from_name.trim() || null,
+  }
+}
+
+async function loadEmailNotification() {
+  emailBusy.value = true
+  try {
+    const data = await api('/system/email-notification')
+    const port = Number(data?.smtp_port) || 465
+    const security = (['ssl', 'starttls', 'none'].includes(data?.smtp_security) ? data.smtp_security : 'ssl') as
+      | 'ssl'
+      | 'starttls'
+      | 'none'
+    emailForm.value = {
+      enabled: Boolean(data?.enabled),
+      recipient_email: data?.recipient_email ?? '',
+      smtp_host: data?.smtp_host ?? '',
+      smtp_port: port,
+      smtp_security: security,
+      smtp_username: data?.smtp_username ?? '',
+      smtp_password: '',
+      clear_smtp_password: false,
+      from_email: data?.from_email ?? '',
+      from_name: data?.from_name ?? 'PolySports',
+      smtp_password_configured: Boolean(data?.smtp_password_configured),
+      subject: data?.subject || emailDefaultSubject,
+    }
+    emailPreset.value = inferEmailPreset(emailForm.value.smtp_host, port, security)
+    emailReady.value = true
+  } catch (e) {
+    emailMessage.value = e instanceof Error ? e.message : '读取邮件通知设置失败'
+  } finally {
+    emailBusy.value = false
+  }
+}
+
+async function saveEmailNotification() {
+  emailBusy.value = true
+  emailMessage.value = ''
+  try {
+    const data = await api('/system/email-notification', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf },
+      body: JSON.stringify(emailPayload()),
+    })
+    emailForm.value.smtp_password = ''
+    emailForm.value.clear_smtp_password = false
+    if (typeof data?.smtp_password_configured === 'boolean') {
+      emailForm.value.smtp_password_configured = data.smtp_password_configured
+    }
+    if (typeof data?.recipient_email === 'string') {
+      emailForm.value.recipient_email = data.recipient_email
+    }
+    emailMessage.value = '下单邮件通知设置已保存。'
+  } catch (e) {
+    emailMessage.value = e instanceof Error ? e.message : '保存邮件通知设置失败'
+  } finally {
+    emailBusy.value = false
+  }
+}
+
+async function sendTestEmail() {
+  emailTestBusy.value = true
+  emailMessage.value = ''
+  try {
+    const data = await api('/system/email-notification/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf },
+      body: JSON.stringify(emailPayload()),
+    })
+    emailMessage.value = `测试邮件已发送至 ${data?.recipient_email || emailForm.value.recipient_email}。`
+  } catch (e) {
+    emailMessage.value = e instanceof Error ? e.message : '发送测试邮件失败'
+  } finally {
+    emailTestBusy.value = false
+  }
+}
+
 const signOut = useSignOut(message)
 
 onMounted(() => {
   void load()
   void loadLimits()
   void loadFootballDisplay()
+  void loadEmailNotification()
 })
 let activated = false
 onActivated(() => {
@@ -501,6 +636,125 @@ onActivated(() => {
           </div>
         </section>
       </div>
+
+      <section class="welcome-card detail sys-card sys-wide-card">
+        <div class="sys-card-head">
+          <h2>下单邮件通知</h2>
+          <span class="sys-meta-badge">固定主题</span>
+        </div>
+        <p class="sys-desc">
+          确认下单成功后，自动将交易记录中的交易卡片内容发送至指定邮箱。固定主题：<strong>{{ emailForm.subject }}</strong>
+        </p>
+        <form v-if="emailReady" class="sys-form" @submit.prevent="saveEmailNotification">
+          <label class="sys-checkbox-row" for="email-enabled">
+            <input id="email-enabled" v-model="emailForm.enabled" type="checkbox">
+            <span>启用下单邮件通知</span>
+          </label>
+          <div class="email-config-grid">
+            <div>
+              <label for="email-preset">发信服务预设</label>
+              <select
+                id="email-preset"
+                :value="emailPreset"
+                @change="applyEmailPreset(($event.target as HTMLSelectElement).value)"
+              >
+                <option value="custom">自定义 SMTP</option>
+                <option value="gmail">Gmail (smtp.gmail.com:465 SSL)</option>
+                <option value="qq">QQ 邮箱 (smtp.qq.com:465 SSL)</option>
+                <option value="163">163 邮箱 (smtp.163.com:465 SSL)</option>
+                <option value="zoho">Zoho Mail (smtp.zoho.com:465 SSL)</option>
+                <option value="outlook">Outlook / 365 (smtp.office365.com:587 STARTTLS)</option>
+              </select>
+            </div>
+            <div>
+              <label for="email-recipient">收件人邮箱（多个地址请用逗号分隔）</label>
+              <input
+                id="email-recipient"
+                v-model="emailForm.recipient_email"
+                type="text"
+                placeholder="name@example.com"
+              >
+            </div>
+            <div>
+              <label for="email-smtp-host">SMTP 发信服务器</label>
+              <input
+                id="email-smtp-host"
+                v-model="emailForm.smtp_host"
+                type="text"
+                placeholder="smtp.example.com"
+              >
+            </div>
+            <div class="email-port-security">
+              <div>
+                <label for="email-smtp-port">SMTP 端口</label>
+                <input id="email-smtp-port" v-model.number="emailForm.smtp_port" type="number" min="1" max="65535">
+              </div>
+              <div>
+                <label for="email-smtp-security">加密方式</label>
+                <select id="email-smtp-security" v-model="emailForm.smtp_security">
+                  <option value="ssl">SSL / TLS</option>
+                  <option value="starttls">STARTTLS</option>
+                  <option value="none">不加密</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label for="email-smtp-username">SMTP 登录账号</label>
+              <input
+                id="email-smtp-username"
+                v-model="emailForm.smtp_username"
+                type="text"
+                autocomplete="username"
+                placeholder="sender@example.com"
+              >
+            </div>
+            <div>
+              <label for="email-smtp-password">SMTP 密码 / 授权码</label>
+              <input
+                id="email-smtp-password"
+                v-model="emailForm.smtp_password"
+                type="password"
+                autocomplete="new-password"
+                :placeholder="emailForm.smtp_password_configured ? '已保存密码（留空保持不变）' : '请输入密码或应用专用授权码'"
+              >
+              <label v-if="emailForm.smtp_password_configured" class="sys-checkbox-row sys-subcheck" for="email-clear-password">
+                <input id="email-clear-password" v-model="emailForm.clear_smtp_password" type="checkbox">
+                <span>清除已保存密码</span>
+              </label>
+            </div>
+            <div>
+              <label for="email-from-email">发件人邮箱（留空则使用 SMTP 登录账号）</label>
+              <input
+                id="email-from-email"
+                v-model="emailForm.from_email"
+                type="email"
+                placeholder="noreply@example.com"
+              >
+            </div>
+            <div>
+              <label for="email-from-name">发件人名称</label>
+              <input id="email-from-name" v-model="emailForm.from_name" type="text" placeholder="PolySports">
+            </div>
+          </div>
+          <div class="sys-btn-row sys-card-foot">
+            <button
+              type="button"
+              class="sys-btn"
+              :disabled="emailTestBusy || emailBusy"
+              @click="sendTestEmail"
+            >
+              {{ emailTestBusy ? '发送中…' : '发送测试邮件' }}
+            </button>
+            <button class="sys-btn sys-btn-primary" :disabled="emailBusy || emailTestBusy">
+              保存邮件设置
+            </button>
+          </div>
+        </form>
+        <button v-else type="button" class="sys-btn" :disabled="emailBusy" @click="loadEmailNotification">
+          读取邮件设置
+        </button>
+        <p v-if="emailMessage" role="status" class="sys-feedback">{{ emailMessage }}</p>
+      </section>
     </main>
   </div>
 </template>
@@ -786,4 +1040,27 @@ onActivated(() => {
   gap: 6px;
 }
 .sys-audit-time { color: #74887d; font-variant-numeric: tabular-nums; }
+.sys-wide-card { margin-top: 14px !important; }
+.sys-checkbox-row {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  margin: 0 !important;
+  cursor: pointer;
+}
+.sys-checkbox-row input { width: auto !important; height: auto !important; margin: 0 !important; }
+.sys-subcheck { margin-top: 5px !important; font-weight: 500 !important; color: #5c7367 !important; }
+.email-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.email-port-security {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+@media (max-width: 720px) {
+  .email-config-grid { grid-template-columns: 1fr; }
+}
 </style>

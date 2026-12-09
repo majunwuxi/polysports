@@ -22,6 +22,7 @@ from sqlalchemy.pool import NullPool
 from . import (
     auth,
     combo_api,
+    email_api,
     history_api,
     market_api,
     redeem_api,
@@ -281,6 +282,7 @@ def create_app() -> FastAPI:
     app.include_router(combo_api.router)
     app.include_router(history_api.router)
     app.include_router(redeem_api.router)
+    app.include_router(email_api.router)
 
     @app.get("/api/v1/health/live")
     def health(request: Request):

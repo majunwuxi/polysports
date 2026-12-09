@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
+
+log = logging.getLogger('polysports.combo_api')
 
 from fastapi import APIRouter, Request
 from sqlalchemy.orm import Session
@@ -498,16 +501,25 @@ def create_combo(request: Request, body: ComboBody, idempotency_key: str = Heade
         invalidate_wallet_summary_cache()
         with Session(request.app.state.engine) as db:
             row = db.get(ComboRFQ, ident)
+            combo_payload = combo_data_one(db, row)
+            row_state = row.state
             status = (
                 202
-                if created and row.state in ('requesting', 'unknown', 'accepting', 'executing')
+                if created and row_state in ('requesting', 'unknown', 'accepting', 'executing')
                 else 201
                 if created
                 else 200
             )
-            return JSONResponse(
-                status_code=status, content={'data': combo_data_one(db, row), 'request_id': request.state.request_id}
-            )
+        if created and body.auto_accept and row_state in ('executing', 'confirmed'):
+            try:
+                from .email_notifications import notify_combo_order_async
+
+                notify_combo_order_async(request.app.state.engine, request.app.state.settings, combo_payload)
+            except Exception:
+                log.exception('combo_email_dispatch_failed combo_id=%s', ident)
+        return JSONResponse(
+            status_code=status, content={'data': combo_payload, 'request_id': request.state.request_id}
+        )
     except TradingError as exc:
         return failure(request, exc)
 
@@ -660,16 +672,28 @@ def accept_combo(request: Request, ident: uuid.UUID, body: AcceptBody):
     if not COMBO_EXECUTION_READY or not request.app.state.settings.combo_execution_enabled:
         return auth.error(request, 503, 'COMBO_DISABLED', '组合交易尚未启用')
     try:
+        with Session(request.app.state.engine) as db:
+            existing_row = db.get(ComboRFQ, ident)
+            prev_state = existing_row.state if existing_row is not None else None
         accept_quote(request.app.state.engine, request.app.state.settings, ident, body.quote_id)
         from .market_api import invalidate_wallet_summary_cache
 
         invalidate_wallet_summary_cache()
         with Session(request.app.state.engine) as db:
             row = db.get(ComboRFQ, ident)
-            status = 202 if row.state in ('accepting', 'executing', 'unknown') else 200
-            return JSONResponse(
-                status_code=status, content={'data': combo_data_one(db, row), 'request_id': request.state.request_id}
-            )
+            combo_payload = combo_data_one(db, row)
+            row_state = row.state
+            status = 202 if row_state in ('accepting', 'executing', 'unknown') else 200
+        if prev_state == 'quoted' and row_state in ('executing', 'confirmed'):
+            try:
+                from .email_notifications import notify_combo_order_async
+
+                notify_combo_order_async(request.app.state.engine, request.app.state.settings, combo_payload)
+            except Exception:
+                log.exception('combo_email_dispatch_failed combo_id=%s', ident)
+        return JSONResponse(
+            status_code=status, content={'data': combo_payload, 'request_id': request.state.request_id}
+        )
     except TradingError as exc:
         return failure(request, exc)
 
