@@ -703,7 +703,7 @@ def history_ou45_snapshots(
     request: Request,
     start: datetime | None = Query(None, alias='from'),
     end: datetime | None = Query(None, alias='to'),
-    slot_hour: Literal[19, 20, 21] | None = None,
+    slot_hour: int | None = Query(None, ge=19, le=21),
     limit: int = Query(50, ge=1, le=100),
     cursor: str | None = None,
 ):
@@ -740,9 +740,9 @@ def history_ou45_snapshots(
 def _export_ou45(
     request: Request,
     extension: Literal['csv', 'xlsx'],
-    start: datetime | None = Query(None, alias='from'),
-    end: datetime | None = Query(None, alias='to'),
-    slot_hour: Literal[19, 20, 21] | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    slot_hour: int | None = None,
 ):
     if not valid_range(start, end):
         return auth.error(request, 422, 'VALIDATION_ERROR', '时间范围无效')
@@ -769,7 +769,7 @@ def export_ou45_csv(
     request: Request,
     start: datetime | None = Query(None, alias='from'),
     end: datetime | None = Query(None, alias='to'),
-    slot_hour: Literal[19, 20, 21] | None = None,
+    slot_hour: int | None = Query(None, ge=19, le=21),
 ):
     return _export_ou45(request, 'csv', start, end, slot_hour)
 
@@ -779,7 +779,7 @@ def export_ou45_xlsx(
     request: Request,
     start: datetime | None = Query(None, alias='from'),
     end: datetime | None = Query(None, alias='to'),
-    slot_hour: Literal[19, 20, 21] | None = None,
+    slot_hour: int | None = Query(None, ge=19, le=21),
 ):
     return _export_ou45(request, 'xlsx', start, end, slot_hour)
 
