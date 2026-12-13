@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -171,6 +171,38 @@ def save_football_display(request: Request, body: FootballDisplayBody):
     return envelope(request, {'competition_ids': selected})
 
 
+def _wallet_combo_filled_game_ids(db: Session, ids: list[uuid.UUID], wallets: list[str]) -> set[uuid.UUID]:
+    if not ids or not wallets:
+        return set()
+    return set(
+        db.scalars(
+            text("""
+                SELECT DISTINCT g.id
+                FROM games g
+                WHERE g.id = ANY(CAST(:ids AS uuid[]))
+                  AND EXISTS (
+                      SELECT 1
+                      FROM wallet_combo_activity a
+                      CROSS JOIN LATERAL jsonb_array_elements(a.legs) leg
+                      WHERE a.wallet = ANY(CAST(:wallets AS text[]))
+                        AND (
+                            (g.provider = 'polymarket' AND g.external_id = leg->>'game')
+                            OR EXISTS (
+                                SELECT 1
+                                FROM market_links l
+                                JOIN poly_markets m ON m.id = l.market_id
+                                WHERE l.game_id = g.id
+                                  AND l.state = 'confirmed'
+                                  AND lower(m.condition_id) = lower(leg->>'condition')
+                            )
+                        )
+                  )
+            """),
+            {'ids': ids, 'wallets': wallets},
+        )
+    )
+
+
 @router.get('/games')
 def games(
     request: Request,
@@ -261,6 +293,9 @@ def games(
                     .distinct()
                 )
             )
+            settings = getattr(request.app.state, 'settings', None)
+            wallets = [wallet.wallet_address.lower() for wallet in (settings.wallets if settings else ())]
+            filled.update(_wallet_combo_filled_game_ids(db, ids, wallets))
         result = []
         detected = result_detected_at(db, ids)
         scheduled = result_check_at(db, ids)
