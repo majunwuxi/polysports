@@ -1,30 +1,28 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { COMBO_DRAFT_EVENT, readComboDraftCount } from '../utils/comboDraft'
 
 defineProps<{ open: boolean }>()
 const emit = defineEmits<{ toggle: [] }>()
 
-const COMBO_KEY = 'polysports_combo_legs'
 const route = useRoute()
 const comboCount = ref(0)
 
 function syncComboCount() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(COMBO_KEY) || '[]')
-    comboCount.value = Array.isArray(raw) ? raw.length : 0
-  } catch {
-    comboCount.value = 0
-  }
+  comboCount.value = readComboDraftCount()
 }
 
 onMounted(() => {
   syncComboCount()
   window.addEventListener('storage', syncComboCount)
+  window.addEventListener(COMBO_DRAFT_EVENT, syncComboCount)
 })
 onUnmounted(() => {
   window.removeEventListener('storage', syncComboCount)
+  window.removeEventListener(COMBO_DRAFT_EVENT, syncComboCount)
 })
+onActivated(syncComboCount)
 watch(() => route.fullPath, syncComboCount)
 </script>
 

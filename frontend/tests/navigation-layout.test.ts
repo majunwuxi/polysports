@@ -5,6 +5,7 @@ import AppSidebar from '../src/components/AppSidebar.vue'
 import AppTopbar from '../src/components/AppTopbar.vue'
 import { session } from '../src/auth'
 import { resetWalletSummaryForTest } from '../src/composables/useWalletSummary'
+import { notifyComboDraftChanged } from '../src/utils/comboDraft'
 
 const json = (data: unknown, status = 200) =>
   ({
@@ -118,6 +119,38 @@ describe('顶部资产栏与精细化侧边栏', () => {
 
     expect(view.get('.nav-badge').text()).toBe('2')
     expect(view.get('.sidebar-bottom').text()).toContain('系统管理')
+
+    view.unmount()
+  })
+
+  it('同标签页删减或清空组合腿后立即同步侧边栏角标', async () => {
+    localStorage.setItem(
+      'polysports_combo_legs',
+      JSON.stringify([
+        { market_link_id: 'l1', outcome_id: 'o1', label: 'A vs B · 主胜 · Yes' },
+        { market_link_id: 'l2', outcome_id: 'o2', label: 'C vs D · 大小球 · Over' },
+      ]),
+    )
+
+    const view = mount(AppSidebar, {
+      props: { open: false },
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    expect(view.get('.nav-badge').text()).toBe('2')
+
+    localStorage.setItem(
+      'polysports_combo_legs',
+      JSON.stringify([{ market_link_id: 'l1', outcome_id: 'o1', label: 'A vs B · 主胜 · Yes' }]),
+    )
+    notifyComboDraftChanged()
+    await flushPromises()
+    expect(view.get('.nav-badge').text()).toBe('1')
+
+    localStorage.removeItem('polysports_combo_legs')
+    notifyComboDraftChanged()
+    await flushPromises()
+    expect(view.find('.nav-badge').exists()).toBe(false)
 
     view.unmount()
   })

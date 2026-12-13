@@ -6,6 +6,7 @@ import { api } from '../api'
 import { useRoute } from 'vue-router'
 import { formatDateTimeSeconds } from '../utils/format'
 import { computeAutoBudget, trimDecimal } from '../utils/budget'
+import { notifyComboDraftChanged } from '../utils/comboDraft'
 import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
 
@@ -178,11 +179,13 @@ async function reconcileCombo(id: string) {
 function remove(i: number) {
   legs.value.splice(i, 1)
   localStorage.setItem(key, JSON.stringify(legs.value))
+  notifyComboDraftChanged()
 }
 
 function clearLegs(notify = true) {
   legs.value = []
   localStorage.removeItem(key)
+  notifyComboDraftChanged()
   if (notify) message.value = '已清空全部待下单组合腿。'
 }
 

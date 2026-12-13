@@ -10,6 +10,7 @@ import ResultBindingSummary from '../components/ResultBindingSummary.vue'
 import GameCard from '../components/GameCard.vue'
 import GameDetailDialog from '../components/GameDetailDialog.vue'
 import { formatDateTime } from '../utils/format'
+import { notifyComboDraftChanged } from '../utils/comboDraft'
 
 type Team = { id: string; source_name: string; name_zh: string | null; translation_status: string; name_zh_source?: string | null; logo_url: string | null }
 type Game = { id: string; provider: string; starts_at: string; status: string; home_team: Team; away_team: Team; home_score: number | null; away_score: number | null; league: {name:string} | null; last_synced_at:string | null; result_binding_state:string | null; result_detected_at:string | null; result_check_at:string | null; has_matched_order:boolean }
@@ -61,6 +62,7 @@ function removeDraftLeg(id:string){
     const remaining=readComboDraft().filter(leg=>leg.outcome_id!==id)
     localStorage.setItem(comboKey,JSON.stringify(remaining))
     comboDraft.value=remaining
+    notifyComboDraftChanged()
   }catch{message.value='无法保存组合草稿。'}
 }
 const detailModal=ref<InstanceType<typeof GameDetailDialog>|null>(null)

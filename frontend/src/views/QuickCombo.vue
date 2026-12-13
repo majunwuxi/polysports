@@ -8,6 +8,7 @@ import GameDetailDialog from '../components/GameDetailDialog.vue'
 import { useSignOut } from '../composables/useSignOut'
 import { formatDateTime, formatDateTimeSeconds } from '../utils/format'
 import { addMinutesBeijing, defaultQuickComboWindow, parseBeijingInputValue } from '../utils/quickComboTime'
+import { notifyComboDraftChanged } from '../utils/comboDraft'
 
 defineOptions({ name: 'QuickCombo' })
 
@@ -277,6 +278,7 @@ function removeDraftLeg(id: string) {
     const remaining = readComboDraft().filter(leg => leg.outcome_id !== id)
     localStorage.setItem(COMBO_KEY, JSON.stringify(remaining))
     comboDraft.value = remaining
+    notifyComboDraftChanged()
   } catch {
     message.value = '无法保存组合草稿。'
   }
@@ -317,6 +319,7 @@ async function addComboOutcome(
     legs.push({ ...chosen, label: legLabel(game, market, outcome), reference_price: outcome.price ?? null })
     localStorage.setItem(COMBO_KEY, JSON.stringify(legs))
     comboDraft.value = legs
+    notifyComboDraftChanged()
     if (draftOpen.value) void checkDraft()
     message.value = '已加入组合，可继续选择其他比赛，或打开'
   } catch (e) {

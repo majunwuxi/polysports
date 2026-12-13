@@ -6,6 +6,7 @@ import { session } from '../auth'
 import { formatDateTime, formatDateTimeSeconds } from '../utils/format'
 import { gameStatusName, orderStateName, resultBadge } from '../utils/labels'
 import { matchOption, matchTeamName } from '../utils/matchOption'
+import { notifyComboDraftChanged } from '../utils/comboDraft'
 import ComboBuyMetrics from './ComboBuyMetrics.vue'
 import WalletComboActivity from './WalletComboActivity.vue'
 import WalletSingleMetrics from './WalletSingleMetrics.vue'
@@ -315,6 +316,7 @@ async function addComboOutcome(event: any, market: any, outcome: any, index: str
       reference_price: outcome.price ?? null,
     })
     localStorage.setItem(COMBO_KEY, JSON.stringify(legs))
+    notifyComboDraftChanged()
     emit('combo-draft-updated', legs)
     message.value = '已加入组合，可继续选择其他比赛，或打开'
   } catch (e) {
