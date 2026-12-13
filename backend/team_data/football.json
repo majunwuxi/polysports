@@ -1893,13 +1893,15 @@
     ]
   },
   "326": {
-    "name_en": "Vålerenga",
+    "name_en": "Valerenga",
     "name_zh": "瓦勒伦加",
     "country": "Norway",
     "logo": "https://media.api-sports.io/football/teams/326.png",
     "leagues": "ELITES",
     "aliases": [
-      "Vålerenga Fotball"
+      "Vålerenga",
+      "Vålerenga Fotball",
+      "Valerenga IF"
     ]
   },
   "327": {

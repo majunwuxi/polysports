@@ -114,10 +114,16 @@ def test_football_directory_backfilled_teams_share_polymarket_aliases():
         'Academico Viseu':'Académico de Viseu FC', 'Degerfors IF':'Degerfors IF',
         'Orgryte IS':'Örgryte IS', 'PK-35 Vantaa':'PK-35',
         'Turku PS':'TPS Turku', 'Aldosivi':'CA Aldosivi',
+        'Valerenga':'Vålerenga Fotball', 'Sandefjord':'Sandefjord Fotball',
     }
     for api_name,polymarket_name in pairs.items():
         assert football_name_variants(api_name)==football_name_variants(polymarket_name), api_name
         assert football_name_variants(api_name), api_name
+
+    valerenga_display = display_team(team('Vålerenga Fotball'))
+    assert valerenga_display['name_zh'] == '瓦勒伦加'
+    assert valerenga_display['name_zh_source'] == 'sportsmatch'
+    assert valerenga_display['logo_url'] == 'https://media.api-sports.io/football/teams/326.png'
 
 
 def test_football_directory_uecl_polymarket_names_show_chinese():

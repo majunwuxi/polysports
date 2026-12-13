@@ -173,6 +173,8 @@ def test_worker_football_passes_verified_aliases(monkeypatch):
     ('Real Racing Club', 'Real Sociedad de Fútbol', 'Racing Santander', 'Real Sociedad'),
     ('Olympique de Marseille', 'Le Mans FC', 'Marseille', 'Le Mans'),
     ('CA Rosario Central', 'CA Gimnasia y Esgrima de Mendoza', 'Rosario Central', 'Gimnasia M.'),
+    ('Sandefjord Fotball', 'Vålerenga Fotball', 'Sandefjord', 'Valerenga'),
+    ('Sandefjord Fotball', 'Vålerenga Fotball', 'Sandefjord', 'Valerenga IF'),
 ])
 def test_football_catalog_matches_reported_team_aliases(home, away, api_home, api_away):
     rows = [fixture('1', api_home, api_away)]
