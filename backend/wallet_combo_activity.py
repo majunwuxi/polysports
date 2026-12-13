@@ -90,9 +90,11 @@ def sync_wallet(db, client, wallet):
         return
     now = db_now(db)
     last = db.scalar(text("SELECT succeeded_at FROM wallet_combo_sync WHERE wallet=:wallet"), {'wallet': wallet})
-    if last and now - last < timedelta(minutes=1):
+    if last and timedelta(0) <= now - last < timedelta(minutes=1):
         return
-    start = now - timedelta(hours=1 if last else 8)
+    if last and last > now:
+        log.warning('wallet_combo_sync_clock_skew wallet=%s last=%s now=%s', wallet, last.isoformat(), now.isoformat())
+    start = now - timedelta(hours=1 if last and last <= now else 8)
     for params in _fetch_wallet_combo_records(client, wallet, start, now):
         db.execute(
             text("""
@@ -121,9 +123,11 @@ def sync_wallet_combos(engine, settings, client: httpx.Client | None = None):
                     last = db.scalar(
                         text("SELECT succeeded_at FROM wallet_combo_sync WHERE wallet=:wallet"), {'wallet': addr}
                     )
-                    if last and now - last < timedelta(minutes=1):
+                    if last and timedelta(0) <= now - last < timedelta(minutes=1):
                         continue
-                    start = now - timedelta(hours=1 if last else 8)
+                    if last and last > now:
+                        log.warning('wallet_combo_sync_clock_skew wallet=%s last=%s now=%s', addr, last.isoformat(), now.isoformat())
+                    start = now - timedelta(hours=1 if last and last <= now else 8)
                 records = _fetch_wallet_combo_records(http, addr, start, now)
                 with Session(engine) as db, db.begin():
                     if not db.scalar(
@@ -134,7 +138,7 @@ def sync_wallet_combos(engine, settings, client: httpx.Client | None = None):
                     latest = db.scalar(
                         text("SELECT succeeded_at FROM wallet_combo_sync WHERE wallet=:wallet"), {'wallet': addr}
                     )
-                    if latest and write_now - latest < timedelta(minutes=1):
+                    if latest and timedelta(0) <= write_now - latest < timedelta(minutes=1):
                         continue
                     for params in records:
                         db.execute(

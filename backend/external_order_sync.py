@@ -153,9 +153,16 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
             previous = db.execute(
                 text('SELECT attempted_at, succeeded_at FROM external_order_sync WHERE wallet_id=:wallet'), {'wallet': ident}
             ).one_or_none()
-            if previous and previous.attempted_at > now - timedelta(minutes=1):
+            if previous and timedelta(0) <= now - previous.attempted_at < timedelta(minutes=1):
                 continue
-            start = now - timedelta(hours=1 if previous and previous.succeeded_at else 8)
+            if previous and previous.attempted_at > now:
+                log.warning(
+                    'external_order_sync_clock_skew wallet_id=%s attempted_at=%s now=%s',
+                    ident,
+                    previous.attempted_at.isoformat(),
+                    now.isoformat(),
+                )
+            start = now - timedelta(hours=1 if previous and previous.succeeded_at and previous.succeeded_at <= now else 8)
             tracked = db.scalars(
                 select(TradeIntent.external_order_id).where(
                     TradeIntent.wallet_id == ident,
@@ -191,7 +198,7 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
             previous = db.execute(
                 text('SELECT attempted_at, succeeded_at FROM external_order_sync WHERE wallet_id=:wallet'), {'wallet': ident}
             ).one_or_none()
-            if previous and previous.attempted_at > write_now - timedelta(minutes=1):
+            if previous and timedelta(0) <= write_now - previous.attempted_at < timedelta(minutes=1):
                 continue
             if error != 'sync_failed':
                 try:
@@ -209,7 +216,11 @@ def sync_external_orders(engine, settings, gateway_cls=OrderSyncGateway):
                     INSERT INTO external_order_sync (wallet_id, attempted_at, succeeded_at, error)
                     VALUES (:wallet, :now, :success, :error)
                     ON CONFLICT (wallet_id) DO UPDATE SET attempted_at=excluded.attempted_at,
-                        succeeded_at=coalesce(excluded.succeeded_at, external_order_sync.succeeded_at),
+                        succeeded_at=CASE
+                            WHEN excluded.succeeded_at IS NOT NULL THEN excluded.succeeded_at
+                            WHEN external_order_sync.succeeded_at > excluded.attempted_at THEN NULL
+                            ELSE external_order_sync.succeeded_at
+                        END,
                         error=excluded.error
                 """),
                 {'wallet': ident, 'now': write_now, 'success': None if error else write_now, 'error': error},
