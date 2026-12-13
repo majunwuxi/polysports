@@ -2,10 +2,11 @@
 
 import json
 import logging
+import time
 import uuid
-from datetime import timedelta
+from datetime import UTC, timedelta
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -13,10 +14,31 @@ from sqlalchemy.orm import Session
 from .gamma import normal
 from .models import Game, ResultBindingRequest, Team, TeamAlias
 from .scheduler import db_now, watch_game
-from .sports_sources import SourceError, fetch_schedule
+from .sports_sources import SourceError, fetch_football_date, fetch_schedule, next_api_football_reset
 from .team_directory import NBA_SHORT_NAMES, football_name_variants, nba_name_variants
 
 log = logging.getLogger('polysports.result_binding')
+FOOTBALL_SCHEDULE_CACHE_TTL_SECONDS = 1800
+FOOTBALL_SCHEDULE_CACHE_MAX_DAYS = 16
+_football_date_cache: dict[str, tuple[float, list]] = {}
+
+
+def clear_football_schedule_cache() -> None:
+    _football_date_cache.clear()
+
+
+def _cached_football_date(key: str, day, client) -> list:
+    cache_key = day.isoformat()
+    now_mono = time.monotonic()
+    cached = _football_date_cache.get(cache_key)
+    if cached and now_mono < cached[0]:
+        return cached[1]
+    rows = fetch_football_date(key, day, client)
+    if len(_football_date_cache) >= FOOTBALL_SCHEDULE_CACHE_MAX_DAYS and cache_key not in _football_date_cache:
+        oldest = min(_football_date_cache, key=lambda item: _football_date_cache[item][0])
+        _football_date_cache.pop(oldest, None)
+    _football_date_cache[cache_key] = (now_mono + FOOTBALL_SCHEDULE_CACHE_TTL_SECONDS, rows)
+    return rows
 
 
 def request_binding_for_accepted_order(db, game_id):
@@ -115,12 +137,20 @@ def match_fixture_candidates_detailed(
 def find_fixture_candidates(
     client, key, sport, starts_at, home_name, away_name, *, home_aliases=None, away_aliases=None, diagnostics=None
 ):
-    """在包含比赛时间的 36 小时窗口查询外部数据，不使用推测结果。"""
+    """在包含比赛时间的窗口查询外部数据，不使用推测结果。"""
     provider = 'api_football' if sport == 'football' else 'balldontlie' if sport == 'nba' else None
     if not provider:
         raise ValueError('unsupported sport')
-    fixtures, _, _ = fetch_schedule(provider, key, starts_at - timedelta(hours=18), client)
-    if provider == 'balldontlie':
+    if provider == 'api_football':
+        utc_start = starts_at.astimezone(UTC) if starts_at.tzinfo else starts_at.replace(tzinfo=UTC)
+        days = sorted({(utc_start - timedelta(hours=2)).date(), (utc_start + timedelta(hours=2)).date()})
+        by_id = {}
+        for day in days:
+            for item in _cached_football_date(key, day, client):
+                by_id.setdefault(item.external_id, item)
+        fixtures = list(by_id.values())
+    else:
+        fixtures, _, _ = fetch_schedule(provider, key, starts_at - timedelta(hours=18), client)
         try:
             preseason, _, _ = fetch_schedule(
                 provider, key, starts_at - timedelta(hours=18), client, season_type='preseason'
@@ -140,6 +170,33 @@ def find_fixture_candidates(
     return matches
 
 
+def _defer_api_football_bindings(db, now, reset_at, *, exclude_request_id=None) -> None:
+    stmt = (
+        update(ResultBindingRequest)
+        .where(
+            ResultBindingRequest.provider == 'api_football',
+            ResultBindingRequest.state == 'pending',
+            ResultBindingRequest.next_attempt_at < reset_at,
+        )
+        .values(next_attempt_at=reset_at, last_error_code='provider_error_requests', updated_at=now)
+    )
+    if exclude_request_id is not None:
+        stmt = stmt.where(ResultBindingRequest.id != exclude_request_id)
+    db.execute(stmt)
+
+
+def _no_match_retry_delay(request, previous_error: str | None, now) -> timedelta:
+    if previous_error != 'no_matching_fixture':
+        return timedelta(minutes=15)
+    created_at = getattr(request, 'created_at', None)
+    if created_at is None:
+        return timedelta(minutes=30)
+    age = now - created_at
+    if age < timedelta(hours=2):
+        return timedelta(minutes=30)
+    if age < timedelta(hours=6):
+        return timedelta(minutes=60)
+    return timedelta(minutes=120)
 def unique_nba_fixture_id(sport, matches):
     """只允许唯一、明确的 NBA 数字来源编号自动绑定。"""
     if sport != 'nba' or len(matches) != 1:
@@ -215,8 +272,16 @@ def process_pending_binding(engine, settings, client):
         )
         if request is None or request.state not in ('pending', 'needs_review'):
             return True
+        previous_error = request.last_error_code
+        next_delay = timedelta(minutes=10)
+        next_attempt_at = None
         if error_code is not None:
             request.last_error_code = error_code
+            if error_code == 'provider_error_requests' and ctx['provider'] == 'api_football':
+                next_attempt_at = next_api_football_reset(now)
+                _defer_api_football_bindings(db, now, next_attempt_at, exclude_request_id=request.id)
+            elif error_code == 'provider_error_rate_limit':
+                next_delay = timedelta(minutes=2)
         elif matches is not None:
             request.candidates = [
                 {
@@ -230,6 +295,7 @@ def process_pending_binding(engine, settings, client):
             ]
             request.last_error_code = None if matches else 'no_matching_fixture'
             if not matches:
+                next_delay = _no_match_retry_delay(request, previous_error, now)
                 # 只记录脱敏的匹配上下文，用于区分队名差异、主客相反或外部赛程缺失。
                 log.info(
                     'binding_no_match sport=%s provider=%s starts_at=%s home=%s away=%s %s',
@@ -269,5 +335,5 @@ def process_pending_binding(engine, settings, client):
                             request.state = 'needs_review'
                             request.last_error_code = 'fixture_already_bound'
         request.updated_at = now
-        request.next_attempt_at = now + timedelta(minutes=10)
+        request.next_attempt_at = next_attempt_at or (now + next_delay)
         return True

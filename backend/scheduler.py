@@ -55,6 +55,41 @@ def watch_game(db: Session, game_id: uuid.UUID) -> WatchedGame | None:
     return watch
 
 
+def revive_watch_poll(db: Session, game_id: uuid.UUID) -> None:
+    """Revive a failed or binding-waiting result_poll job after binding confirmation."""
+    watch = db.scalar(select(WatchedGame).where(WatchedGame.game_id == game_id).with_for_update())
+    game = db.get(Game, game_id)
+    if watch is None or game is None or game.status == 'finished':
+        return
+    now = db_now(db)
+    if watch.state != 'active':
+        watch.state = 'active'
+        watch.completed_at = None
+        watch.updated_at = now
+    job = db.scalar(
+        select(Job).where(Job.watched_game_id == watch.id, Job.kind == 'result_poll').with_for_update()
+    )
+    due_at = now if watch.first_due_at <= now else watch.first_due_at
+    if job is None:
+        db.add(
+            Job(
+                id=uuid.uuid4(),
+                kind='result_poll',
+                dedupe_key='watch:' + str(watch.id),
+                watched_game_id=watch.id,
+                due_at=due_at,
+                status='pending',
+            )
+        )
+    elif job.status == 'failed' or (job.status == 'pending' and job.last_error_code == 'binding_required'):
+        job.status = 'pending'
+        job.failure_count = 0
+        job.last_error_code = None
+        job.last_error_summary = None
+        job.due_at = due_at
+        job.updated_at = now
+
+
 def abandon_lease(db: Session, job: Job, now: datetime) -> None:
     if job.status == 'leased':
         run = db.scalar(
@@ -262,7 +297,13 @@ def locked_valid_job(db: Session, job_id: uuid.UUID, token: uuid.UUID) -> Job | 
 
 
 def finish_attempt(
-    db: Session, job: Job, now: datetime, result: str, error: str | None = None, reset_failures: bool = True
+    db: Session,
+    job: Job,
+    now: datetime,
+    result: str,
+    error: str | None = None,
+    reset_failures: bool = True,
+    count_failure: bool = True,
 ) -> None:
     attempt = db.scalar(
         select(JobRun)
@@ -278,7 +319,7 @@ def finish_attempt(
     job.last_error_code = error
     job.last_error_summary = '来源暂不可用' if error else None
     job.updated_at = now
-    if result == 'failed':
+    if result == 'failed' and count_failure:
         job.failure_count = (job.failure_count or 0) + 1
     elif result == 'succeeded' and reset_failures:
         job.failure_count = 0

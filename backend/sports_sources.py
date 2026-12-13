@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ssl
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -198,6 +198,8 @@ def nba_game(item: Any) -> SourceGame:
         raise SourceError('invalid_fixture') from exc
 
 
+MAX_FOOTBALL_BATCH_IDS = 20
+
 _FOOTBALL_PROVIDER_ERROR_CODES = {
     'token': 'token',
     'access': 'access',
@@ -208,7 +210,15 @@ _FOOTBALL_PROVIDER_ERROR_CODES = {
     'to': 'to',
     'date': 'date',
     'timezone': 'timezone',
+    'ids': 'ids',
 }
+
+
+def next_api_football_reset(now: datetime) -> datetime:
+    """Return 00:05 UTC of the next UTC calendar day when API-Football daily quota resets."""
+    utc_now = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
+    next_day = utc_now.date() + timedelta(days=1)
+    return datetime(next_day.year, next_day.month, next_day.day, 0, 5, 0, tzinfo=UTC)
 
 
 def check_football_provider_errors(body: dict) -> None:
@@ -318,6 +328,101 @@ def fetch_schedule(
             raise SourceError('pagination_loop')
         seen.add(next_value)
         params['page' if provider == 'api_football' else 'cursor'] = next_value
+
+
+def fetch_football_date(key: str, day: date, client: httpx.Client) -> list[SourceGame]:
+    """Fetch all API-Football fixtures for a single UTC calendar date."""
+    if not key or key.startswith('CHANGE_ME'):
+        raise SourceError('missing_api_key')
+    url = 'https://v3.football.api-sports.io/fixtures'
+    headers = {'x-apisports-key': key}
+    params: dict[str, Any] = {'date': day.isoformat(), 'timezone': 'UTC'}
+    seen, output, pages, expected_total = set(), [], 0, None
+    page_num = 0
+    while True:
+        try:
+            response = client.get(url, params=params, headers=headers, timeout=20.0, follow_redirects=False)
+            if response.status_code != 200:
+                raise SourceError('http_' + str(response.status_code), retry_delay(response))
+            body = response.json()
+        except httpx.TimeoutException as exc:
+            raise SourceError('timeout') from exc
+        except (httpx.RequestError, ValueError) as exc:
+            raise SourceError('network_or_invalid_json') from exc
+        if not isinstance(body, dict):
+            raise SourceError('invalid_response')
+        pages += 1
+        if pages > 1000:
+            raise SourceError('pagination_limit')
+        page_num += 1
+        check_football_provider_errors(body)
+        rows, paging = body.get('response'), body.get('paging')
+        if (
+            not isinstance(rows, list)
+            or not isinstance(paging, dict)
+            or type(paging.get('current')) is not int
+            or type(paging.get('total')) is not int
+            or paging['current'] != page_num
+            or paging['total'] < page_num
+        ):
+            raise SourceError('invalid_pagination')
+        if expected_total is not None and expected_total != paging['total']:
+            raise SourceError('invalid_pagination')
+        expected_total = paging['total']
+        if 'results' in body and (type(body['results']) is not int or body['results'] < len(rows)):
+            raise SourceError('invalid_pagination')
+        for row in rows:
+            output.append(football_game(row))
+        if page_num >= paging['total']:
+            return output
+        next_page = page_num + 1
+        if next_page in seen:
+            raise SourceError('pagination_loop')
+        seen.add(next_page)
+        params['page'] = next_page
+
+
+def fetch_football_games_batch(key: str, external_ids: list[str], client: httpx.Client) -> dict[str, SourceGame]:
+    """Fetch up to MAX_FOOTBALL_BATCH_IDS API-Football fixtures in a single request."""
+    if not key or key.startswith('CHANGE_ME'):
+        raise SourceError('missing_api_key')
+    unique_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for ident in external_ids:
+        if not isinstance(ident, str) or not ident.isdecimal():
+            raise SourceError('invalid_identity')
+        if ident not in seen_ids:
+            seen_ids.add(ident)
+            unique_ids.append(ident)
+    if not unique_ids or len(unique_ids) > MAX_FOOTBALL_BATCH_IDS:
+        raise ValueError(f'external_ids must contain 1..{MAX_FOOTBALL_BATCH_IDS} unique IDs')
+    if len(unique_ids) == 1:
+        game = fetch_game('api_football', key, unique_ids[0], client)
+        return {game.external_id: game}
+    url = 'https://v3.football.api-sports.io/fixtures'
+    params = {'ids': '-'.join(unique_ids), 'timezone': 'UTC'}
+    headers = {'x-apisports-key': key}
+    try:
+        response = client.get(url, params=params, headers=headers, timeout=20.0, follow_redirects=False)
+        if response.status_code != 200:
+            raise SourceError('http_' + str(response.status_code), retry_delay(response))
+        body = response.json()
+    except httpx.TimeoutException as exc:
+        raise SourceError('timeout') from exc
+    except (httpx.RequestError, ValueError) as exc:
+        raise SourceError('network_or_invalid_json') from exc
+    if not isinstance(body, dict):
+        raise SourceError('invalid_response')
+    check_football_provider_errors(body)
+    rows = body.get('response')
+    if not isinstance(rows, list):
+        raise SourceError('fixture_unavailable')
+    result: dict[str, SourceGame] = {}
+    for row in rows:
+        game = football_game(row)
+        if game.external_id in seen_ids:
+            result[game.external_id] = game
+    return result
 
 
 def fetch_game(provider: str, key: str, external_id: str, client: httpx.Client) -> SourceGame:

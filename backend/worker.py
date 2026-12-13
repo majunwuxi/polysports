@@ -8,7 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -27,7 +27,14 @@ from .scheduler import (
     renew,
     retry_or_fail,
 )
-from .sports_sources import SourceError, fetch_game, fetch_schedule
+from .sports_sources import (
+    MAX_FOOTBALL_BATCH_IDS,
+    SourceError,
+    fetch_football_games_batch,
+    fetch_game,
+    fetch_schedule,
+    next_api_football_reset,
+)
 from .sports_sync import apply_polymarket_scan, upsert_game
 from .trading_gateway import TradingError
 
@@ -37,7 +44,107 @@ HEARTBEAT_SECONDS = 15
 SCHEDULE_SECONDS = 60
 EXTERNAL_SYNC_ACTIVE_SECONDS = 60
 EXTERNAL_SYNC_QUIET_SECONDS = 300
+FOOTBALL_POLL_CACHE_TTL_SECONDS = 60
 _BEIJING_TZ = timezone(timedelta(hours=8))
+_football_poll_cache: dict[str, tuple[float, object]] = {}
+
+
+def clear_football_poll_cache() -> None:
+    _football_poll_cache.clear()
+
+
+def _pop_football_poll_cache(external_id: str):
+    now_mono = time.monotonic()
+    expired = [k for k, (expires_at, _) in _football_poll_cache.items() if expires_at <= now_mono]
+    for k in expired:
+        _football_poll_cache.pop(k, None)
+    entry = _football_poll_cache.pop(external_id, None)
+    return entry[1] if entry and entry[0] > now_mono else None
+
+
+def _store_football_poll_cache(games: dict[str, object], *, exclude_id: str) -> None:
+    expires_at = time.monotonic() + FOOTBALL_POLL_CACHE_TTL_SECONDS
+    for ext_id, game in games.items():
+        if ext_id != exclude_id:
+            _football_poll_cache[ext_id] = (expires_at, game)
+
+
+def _collect_due_football_batch_ids(
+    db: Session, now: datetime, exclude_job_id: uuid.UUID, primary_external_id: str
+) -> list[str]:
+    batch_ids = [primary_external_id]
+    seen = {primary_external_id}
+    horizon = now + timedelta(minutes=2)
+    extra = db.scalars(
+        select(ResultBindingRequest.fixture_id)
+        .join(Game, Game.id == ResultBindingRequest.game_id)
+        .join(WatchedGame, WatchedGame.game_id == Game.id)
+        .join(Job, Job.watched_game_id == WatchedGame.id)
+        .where(
+            Job.id != exclude_job_id,
+            Job.kind == 'result_poll',
+            Job.status == 'pending',
+            Job.due_at <= horizon,
+            WatchedGame.state == 'active',
+            Game.status != 'finished',
+            ResultBindingRequest.state == 'bound',
+            ResultBindingRequest.provider == 'api_football',
+            ResultBindingRequest.fixture_id.is_not(None),
+        )
+        .order_by(Job.due_at, Job.id)
+        .limit(MAX_FOOTBALL_BATCH_IDS * 2)
+    ).all()
+    for ext_id in extra:
+        if isinstance(ext_id, str) and ext_id.isdecimal() and ext_id not in seen:
+            seen.add(ext_id)
+            batch_ids.append(ext_id)
+            if len(batch_ids) >= MAX_FOOTBALL_BATCH_IDS:
+                break
+    return batch_ids
+
+
+def _defer_due_api_football_work(
+    db: Session, now: datetime, reset_at: datetime, *, exclude_job_id: uuid.UUID | None = None
+) -> None:
+    bound_watch_ids = (
+        select(WatchedGame.id)
+        .join(ResultBindingRequest, ResultBindingRequest.game_id == WatchedGame.game_id)
+        .where(
+            ResultBindingRequest.provider == 'api_football',
+            ResultBindingRequest.state == 'bound',
+        )
+    )
+    job_stmt = (
+        update(Job)
+        .where(
+            Job.kind == 'result_poll',
+            Job.status == 'pending',
+            Job.due_at < reset_at,
+            Job.watched_game_id.in_(bound_watch_ids),
+        )
+        .values(
+            due_at=reset_at,
+            last_error_code='provider_error_requests',
+            last_error_summary='API-Football 当日配额已耗尽，已顺延至次日 UTC 00:05 自动重试',
+            updated_at=now,
+        )
+    )
+    if exclude_job_id is not None:
+        job_stmt = job_stmt.where(Job.id != exclude_job_id)
+    db.execute(job_stmt)
+    db.execute(
+        update(ResultBindingRequest)
+        .where(
+            ResultBindingRequest.provider == 'api_football',
+            ResultBindingRequest.state == 'pending',
+            ResultBindingRequest.next_attempt_at < reset_at,
+        )
+        .values(
+            next_attempt_at=reset_at,
+            last_error_code='provider_error_requests',
+            updated_at=now,
+        )
+    )
 
 
 def is_quiet_hours(now_utc: datetime | None = None) -> bool:
@@ -59,6 +166,8 @@ class LeaseLost(Exception):
 
 
 def fetch_work(engine, job_id, token, settings, client):
+    cached_poll = None
+    poll_batch_ids = None
     with Session(engine) as db:
         job = db.get(Job, job_id)
         if not job or job.status != 'leased' or job.lease_token != token:
@@ -97,6 +206,10 @@ def fetch_work(engine, job_id, token, settings, client):
                     raise SourceError('binding_required')
                 provider = binding.provider
                 external_id = binding.fixture_id
+            if job.kind == 'result_poll' and provider == 'api_football':
+                cached_poll = _pop_football_poll_cache(external_id)
+                if cached_poll is None:
+                    poll_batch_ids = _collect_due_football_batch_ids(db, db_now(db), job_id, external_id)
     if job.kind == 'ou45_snapshot':
         from .ou45_snapshots import fetch_ou45_snapshots
 
@@ -126,6 +239,21 @@ def fetch_work(engine, job_id, token, settings, client):
     secret = settings.api_football_key if provider == 'api_football' else settings.balldontlie_key
     key = secret.get_secret_value() if secret else ''
     if job.kind == 'result_poll':
+        if provider == 'api_football':
+            if cached_poll is not None:
+                return cached_poll
+            if poll_batch_ids and len(poll_batch_ids) > 1:
+                try:
+                    batch = fetch_football_games_batch(key, poll_batch_ids, client)
+                except SourceError as exc:
+                    if exc.code not in ('provider_error_ids', 'provider_error_plan'):
+                        raise
+                    log.warning('football_batch_poll_fallback code=%s count=%s', exc.code, len(poll_batch_ids))
+                    return fetch_game('api_football', key, external_id, client)
+                _store_football_poll_cache(batch, exclude_id=external_id)
+                if external_id not in batch:
+                    raise SourceError('fixture_unavailable')
+                return batch[external_id]
         return fetch_game(provider, key, external_id, client)
     games, pages, received = fetch_schedule(provider, key, start, client)
     if provider == 'balldontlie':
@@ -256,6 +384,23 @@ def apply_work(
                         job.status = 'failed'
                         job.last_error_code = error
                         job.last_error_summary = '赛程标识不匹配，已停止自动轮询'
+                    elif error == 'provider_error_requests':
+                        reset_at = next_api_football_reset(now)
+                        finish_attempt(db, job, now, 'failed', error, count_failure=False)
+                        job.status = 'pending'
+                        job.due_at = reset_at
+                        job.last_error_summary = 'API-Football 当日配额已耗尽，已顺延至次日 UTC 00:05 自动重试'
+                        _defer_due_api_football_work(db, now, reset_at, exclude_job_id=job.id)
+                    elif error == 'provider_error_rate_limit':
+                        finish_attempt(db, job, now, 'failed', error, count_failure=False)
+                        job.status = 'pending'
+                        job.due_at = now + max(timedelta(seconds=65), timedelta(seconds=retry_after_seconds))
+                        job.last_error_summary = 'API-Football 分钟限频，已自动延后重试'
+                    elif error == 'binding_required':
+                        finish_attempt(db, job, now, 'failed', error, count_failure=False)
+                        job.status = 'pending'
+                        job.due_at = now + interval(game.sport)
+                        job.last_error_summary = '等待赛果绑定确认后自动轮询'
                     else:
                         retry_or_fail(
                             db, job, now, error, max(interval(game.sport), timedelta(seconds=retry_after_seconds))

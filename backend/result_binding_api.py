@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from . import auth
 from .models import Game, League, ResultBindingRequest, Team
-from .scheduler import db_now, watch_game
+from .scheduler import db_now, revive_watch_poll, watch_game
 
 router = APIRouter(prefix='/api/v1')
 
@@ -147,6 +147,7 @@ def confirm_binding(request: Request, game_id: uuid.UUID, body: ConfirmBinding):
                 item.state = 'bound'
                 item.updated_at = db_now(db)
                 watch_game(db, game_id)
+                revive_watch_poll(db, game_id)
                 db.flush()
             return {'data': binding_data(item), 'request_id': request.state.request_id}
     except IntegrityError:
