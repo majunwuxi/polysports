@@ -14,7 +14,14 @@ from sqlalchemy.orm import Session
 from .gamma import normal
 from .models import Game, ResultBindingRequest, Team, TeamAlias
 from .scheduler import db_now, watch_game
-from .sports_sources import SourceError, fetch_football_date, fetch_schedule, next_api_football_reset
+from .sports_sources import (
+    SourceError,
+    api_football_keys_from_settings,
+    call_with_api_football_keys,
+    fetch_football_date,
+    fetch_schedule,
+    next_api_football_reset,
+)
 from .team_directory import NBA_SHORT_NAMES, football_name_variants, nba_name_variants
 
 log = logging.getLogger('polysports.result_binding')
@@ -27,13 +34,16 @@ def clear_football_schedule_cache() -> None:
     _football_date_cache.clear()
 
 
-def _cached_football_date(key: str, day, client) -> list:
+def _cached_football_date(keys: list[str] | str, day, client) -> list:
     cache_key = day.isoformat()
     now_mono = time.monotonic()
     cached = _football_date_cache.get(cache_key)
     if cached and now_mono < cached[0]:
         return cached[1]
-    rows = fetch_football_date(key, day, client)
+    if isinstance(keys, str):
+        rows = fetch_football_date(keys, day, client)
+    else:
+        rows = call_with_api_football_keys(keys, lambda k: fetch_football_date(k, day, client))
     if len(_football_date_cache) >= FOOTBALL_SCHEDULE_CACHE_MAX_DAYS and cache_key not in _football_date_cache:
         oldest = min(_football_date_cache, key=lambda item: _football_date_cache[item][0])
         _football_date_cache.pop(oldest, None)
@@ -243,14 +253,18 @@ def process_pending_binding(engine, settings, client):
             'away_aliases': away_aliases,
         }
 
-    secret = settings.api_football_key if ctx['provider'] == 'api_football' else settings.balldontlie_key
+    if ctx['provider'] == 'api_football':
+        key_arg = api_football_keys_from_settings(settings)
+    else:
+        secret = settings.balldontlie_key
+        key_arg = secret.get_secret_value() if secret else ''
     matches = None
     diagnostics = {}
     error_code = None
     try:
         matches = find_fixture_candidates(
             client,
-            secret.get_secret_value() if secret else '',
+            key_arg,
             ctx['sport'],
             ctx['starts_at'],
             ctx['home_name'],

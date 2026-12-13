@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import re
 import ssl
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -219,6 +221,89 @@ def next_api_football_reset(now: datetime) -> datetime:
     utc_now = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
     next_day = utc_now.date() + timedelta(days=1)
     return datetime(next_day.year, next_day.month, next_day.day, 0, 5, 0, tzinfo=UTC)
+
+
+_api_football_key_cooldowns: dict[str, tuple[datetime, str]] = {}
+
+
+def clear_api_football_key_cooldowns() -> None:
+    _api_football_key_cooldowns.clear()
+
+
+def parse_api_football_keys(*raw_values: str | None) -> list[str]:
+    keys: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        for token in re.split(r'[\s,;]+', raw.strip()):
+            key = token.strip()
+            if not key or key.startswith('CHANGE_ME') or key in seen:
+                continue
+            seen.add(key)
+            keys.append(key)
+    return keys
+
+
+def api_football_keys_from_settings(settings) -> list[str]:
+    if settings is None:
+        return []
+    if hasattr(settings, 'get_api_football_keys'):
+        return settings.get_api_football_keys()
+    raw_single = getattr(settings, 'api_football_key', None)
+    raw_multi = getattr(settings, 'api_football_keys', None)
+    return parse_api_football_keys(
+        raw_single.get_secret_value() if hasattr(raw_single, 'get_secret_value') else raw_single,
+        raw_multi.get_secret_value() if hasattr(raw_multi, 'get_secret_value') else raw_multi,
+    )
+
+
+def _key_digest(key: str) -> str:
+    return hashlib.sha256(key.encode('utf-8')).hexdigest()
+
+
+def call_with_api_football_keys(keys: list[str], fn, *, now: datetime | None = None):
+    """Call fn(key) across configured API-Football keys, rotating past quota/rate-limited keys."""
+    if not keys:
+        raise SourceError('missing_api_key')
+    current = now or datetime.now(UTC)
+    active: list[str] = []
+    cooled_reasons: list[str] = []
+    for key in keys:
+        entry = _api_football_key_cooldowns.get(_key_digest(key))
+        if entry and entry[0] > current:
+            cooled_reasons.append(entry[1])
+        else:
+            if entry:
+                _api_football_key_cooldowns.pop(_key_digest(key), None)
+            active.append(key)
+    if not active:
+        if any(code in ('provider_error_rate_limit', 'http_429') for code in cooled_reasons):
+            raise SourceError('provider_error_rate_limit')
+        if 'provider_error_requests' in cooled_reasons:
+            raise SourceError('provider_error_requests')
+        raise SourceError(cooled_reasons[-1])
+
+    last_error: SourceError | None = None
+    for key in active:
+        try:
+            return fn(key)
+        except SourceError as exc:
+            digest = _key_digest(key)
+            if exc.code == 'provider_error_requests':
+                _api_football_key_cooldowns[digest] = (next_api_football_reset(current), exc.code)
+                last_error = exc
+            elif exc.code in ('provider_error_rate_limit', 'http_429'):
+                delay = max(timedelta(seconds=65), timedelta(seconds=exc.retry_after_seconds))
+                _api_football_key_cooldowns[digest] = (current + delay, exc.code)
+                last_error = exc
+            elif exc.code in ('provider_error_token', 'provider_error_access', 'http_401', 'http_403'):
+                _api_football_key_cooldowns[digest] = (current + timedelta(hours=1), exc.code)
+                last_error = exc
+            else:
+                raise
+    assert last_error is not None
+    raise last_error
 
 
 def check_football_provider_errors(body: dict) -> None:

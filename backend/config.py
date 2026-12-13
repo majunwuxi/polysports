@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     agent_read_token: SecretStr | None = None
     public_origin: str
     api_football_key: SecretStr | None = None
+    api_football_keys: SecretStr | None = None
     balldontlie_key: SecretStr | None = None
     wallets: list[WalletConfig] = Field(default_factory=list)
     wallet_credentials: dict[str, WalletSecrets] = Field(default_factory=dict, repr=False)
@@ -105,6 +106,14 @@ class Settings(BaseSettings):
         if len(addresses) != len(set(addresses)):
             raise ValueError("duplicate wallet address")
         return self
+
+    def get_api_football_keys(self) -> list[str]:
+        from .sports_sources import parse_api_football_keys
+
+        return parse_api_football_keys(
+            self.api_football_key.get_secret_value() if self.api_football_key else None,
+            self.api_football_keys.get_secret_value() if self.api_football_keys else None,
+        )
 
     @field_validator("auth_secret")
     @classmethod

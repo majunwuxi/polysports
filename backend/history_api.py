@@ -33,6 +33,7 @@ from .models import (
     WorkerHeartbeat,
 )
 from .prefetch import objects_by_id, rows_by_attr
+from .sports_sources import api_football_keys_from_settings
 from .scheduler import db_now
 from .sports_api import cursor_decode, cursor_encode, game_data, game_prefetch
 from .trading import as_data, prefetch_intents
@@ -826,9 +827,7 @@ def system_status(request: Request):
                 ],
                 'sources': sources,
                 'configuration': {
-                    'football_key_configured': bool(
-                        settings.api_football_key and settings.api_football_key.get_secret_value()
-                    ),
+                    'football_key_configured': bool(api_football_keys_from_settings(settings)),
                     'nba_key_configured': bool(
                         settings.balldontlie_key and settings.balldontlie_key.get_secret_value()
                     ),

@@ -38,10 +38,15 @@ def _secret_value(value) -> str | None:
 
 def collect_secrets(settings) -> tuple[str, ...]:
     collected: set[str] = set()
-    for field in ('auth_secret', 'agent_read_token', 'api_football_key', 'balldontlie_key'):
+    for field in ('auth_secret', 'agent_read_token', 'api_football_key', 'api_football_keys', 'balldontlie_key'):
         raw = _secret_value(getattr(settings, field, None))
         if raw:
             collected.add(raw)
+
+    if hasattr(settings, 'get_api_football_keys'):
+        for key in settings.get_api_football_keys():
+            if len(key) >= _MIN_SECRET_LEN:
+                collected.add(key)
 
     for url_field in ('database_url', 'polygon_rpc_url'):
         raw_url = _secret_value(getattr(settings, url_field, None))
