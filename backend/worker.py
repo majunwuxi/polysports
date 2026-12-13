@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .database import make_engine
-from .espn_football import fetch_espn_football_result
+from .espn_football import fetch_espn_football_by_id, fetch_espn_football_result
 from .log_redaction import install_log_redaction
 from .models import Game, GameRevision, Job, League, ResultBindingRequest, SyncRun, Team, WatchedGame
 from .result_binding import verified_team_names
@@ -159,6 +159,7 @@ def fetch_work(engine, job_id, token, settings, client):
     cached_poll = None
     poll_batch_ids = None
     fallback_ctx = None
+    espn_direct_ctx = None
     with Session(engine) as db:
         job = db.get(Job, job_id)
         if not job or job.status != 'leased' or job.lease_token != token:
@@ -197,7 +198,14 @@ def fetch_work(engine, job_id, token, settings, client):
                     raise SourceError('binding_required')
                 provider = binding.provider
                 external_id = binding.fixture_id
-            if job.kind == 'result_poll' and provider == 'api_football':
+            if job.kind == 'result_poll' and provider == 'espn_football':
+                league_id = getattr(game, 'league_id', None)
+                league = db.get(League, league_id) if league_id else None
+                espn_direct_ctx = {
+                    'starts_at': game.starts_at,
+                    'league_external_id': league.external_id if league else None,
+                }
+            elif job.kind == 'result_poll' and provider == 'api_football':
                 cached_poll = _pop_football_poll_cache(external_id)
                 if cached_poll is None:
                     poll_batch_ids = _collect_due_football_batch_ids(db, db_now(db), job_id, external_id)
@@ -243,6 +251,16 @@ def fetch_work(engine, job_id, token, settings, client):
 
             return discover_nba(client, start)
         raise SourceError('invalid_sport')
+    if provider == 'espn_football':
+        if job.kind == 'result_poll':
+            assert espn_direct_ctx is not None
+            return fetch_espn_football_by_id(
+                client,
+                external_id,
+                espn_direct_ctx['starts_at'],
+                league_external_id=espn_direct_ctx['league_external_id'],
+            )
+        raise SourceError('invalid_provider')
     if provider == 'api_football':
         api_football_keys = api_football_keys_from_settings(settings)
         if job.kind == 'result_poll':
@@ -504,7 +522,7 @@ def apply_work(
                                     away_score=payload.away_score,
                                     change_reason=(
                                         'espn_fallback_result'
-                                        if payload.provider == 'espn_football'
+                                        if payload.provider == 'espn_football' and binding.provider != 'espn_football'
                                         else 'verified_result'
                                     ),
                                 )

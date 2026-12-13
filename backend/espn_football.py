@@ -37,9 +37,10 @@ COMPETITION_TO_ESPN_SLUG = {
     '100100': 'usa.1',
 }
 
-ESPN_SCOREBOARD_CACHE_TTL_SECONDS = 60
+ESPN_SCOREBOARD_CACHE_TTL_SECONDS = 150
 ESPN_SCOREBOARD_CACHE_MAX_ENTRIES = 32
 _espn_scoreboard_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+_espn_league_names: dict[tuple[str, str], str | None] = {}
 
 _ESPN_STATUS_MAP = {
     'STATUS_FULL_TIME': ('finished', 'FT'),
@@ -62,6 +63,7 @@ _ESPN_STATUS_MAP = {
 
 def clear_espn_scoreboard_cache() -> None:
     _espn_scoreboard_cache.clear()
+    _espn_league_names.clear()
 
 
 def _ascii_fold(value: str) -> str:
@@ -92,10 +94,18 @@ def fetch_espn_scoreboard(client: httpx.Client, slug: str, day: date) -> list[di
         raise SourceError('invalid_response')
     raw_events = body.get('events')
     events = [item for item in raw_events if isinstance(item, dict)] if isinstance(raw_events, list) else []
+    leagues = body.get('leagues')
+    default_league = None
+    if isinstance(leagues, list) and leagues and isinstance(leagues[0], dict):
+        raw_name = leagues[0].get('name') or leagues[0].get('abbreviation')
+        if isinstance(raw_name, str) and raw_name.strip():
+            default_league = raw_name.strip()
     if len(_espn_scoreboard_cache) >= ESPN_SCOREBOARD_CACHE_MAX_ENTRIES and cache_key not in _espn_scoreboard_cache:
         oldest = min(_espn_scoreboard_cache, key=lambda item: _espn_scoreboard_cache[item][0])
         _espn_scoreboard_cache.pop(oldest, None)
+        _espn_league_names.pop(oldest, None)
     _espn_scoreboard_cache[cache_key] = (now_mono + ESPN_SCOREBOARD_CACHE_TTL_SECONDS, events)
+    _espn_league_names[cache_key] = default_league
     return events
 
 
@@ -116,7 +126,9 @@ def _parse_espn_score(raw: Any) -> int | None:
     return None
 
 
-def _parse_espn_event(event: dict[str, Any]) -> tuple[SourceGame, set[str], set[str]] | None:
+def _parse_espn_event(
+    event: dict[str, Any], *, default_league_name: str | None = None
+) -> tuple[SourceGame, set[str], set[str]] | None:
     event_id = event.get('id')
     competitions = event.get('competitions')
     if not event_id or not isinstance(competitions, list) or not competitions or not isinstance(competitions[0], dict):
@@ -153,6 +165,9 @@ def _parse_espn_event(event: dict[str, Any]) -> tuple[SourceGame, set[str], set[
 
     home_candidates = _competitor_names(home_team)
     away_candidates = _competitor_names(away_team)
+    league_info = event.get('league') if isinstance(event.get('league'), dict) else None
+    raw_league_name = (league_info or {}).get('name') or (league_info or {}).get('abbreviation') or default_league_name
+    league_name = raw_league_name.strip() if isinstance(raw_league_name, str) and raw_league_name.strip() else None
     game = SourceGame(
         provider='espn_football',
         sport='football',
@@ -163,12 +178,65 @@ def _parse_espn_event(event: dict[str, Any]) -> tuple[SourceGame, set[str], set[
         home=SourceTeam(str(home_team.get('id') or home_label), home_label, None),
         away=SourceTeam(str(away_team.get('id') or away_label), away_label, None),
         league_id=None,
-        league_name=None,
+        league_name=league_name,
         league_logo=None,
         home_score=home_score,
         away_score=away_score,
     )
     return game, home_candidates, away_candidates
+
+
+def _espn_dates_for(starts_at: datetime) -> tuple[datetime, list[date]]:
+    utc_start = starts_at.astimezone(UTC) if starts_at.tzinfo else starts_at.replace(tzinfo=UTC)
+    return utc_start, sorted({(utc_start - timedelta(hours=2)).date(), (utc_start + timedelta(hours=2)).date()})
+
+
+def _espn_slugs_for(league_external_id: str | None) -> list[str]:
+    slugs: list[str] = []
+    mapped_slug = COMPETITION_TO_ESPN_SLUG.get(str(league_external_id)) if league_external_id else None
+    if mapped_slug:
+        slugs.append(mapped_slug)
+    slugs.append('all')
+    return slugs
+
+
+def find_espn_football_candidates(
+    client: httpx.Client,
+    starts_at: datetime,
+    home_name: str,
+    away_name: str,
+    *,
+    league_external_id: str | None = None,
+    home_aliases: set[str] | None = None,
+    away_aliases: set[str] | None = None,
+) -> list[SourceGame]:
+    home_exact = _team_names('football', home_name, home_aliases)
+    away_exact = _team_names('football', away_name, away_aliases)
+    home_folded = {folded for val in home_exact if (folded := _ascii_fold(val))}
+    away_folded = {folded for val in away_exact if (folded := _ascii_fold(val))}
+    utc_start, days = _espn_dates_for(starts_at)
+
+    for slug in _espn_slugs_for(league_external_id):
+        matched: dict[str, SourceGame] = {}
+        for day in days:
+            events = fetch_espn_scoreboard(client, slug, day)
+            default_league = _espn_league_names.get((slug, day.strftime('%Y%m%d')))
+            for event in events:
+                parsed = _parse_espn_event(event, default_league_name=default_league)
+                if not parsed:
+                    continue
+                game, ev_home_names, ev_away_names = parsed
+                if not game.external_id.isdecimal():
+                    continue
+                if abs((game.starts_at - utc_start).total_seconds()) > 7200:
+                    continue
+                home_ok = any(normal(c) in home_exact or _ascii_fold(c) in home_folded for c in ev_home_names)
+                away_ok = any(normal(c) in away_exact or _ascii_fold(c) in away_folded for c in ev_away_names)
+                if home_ok and away_ok:
+                    matched[game.external_id] = game
+        if matched:
+            return sorted(matched.values(), key=lambda item: (item.starts_at, item.external_id))
+    return []
 
 
 def fetch_espn_football_result(
@@ -181,36 +249,36 @@ def fetch_espn_football_result(
     home_aliases: set[str] | None = None,
     away_aliases: set[str] | None = None,
 ) -> SourceGame | None:
-    home_exact = _team_names('football', home_name, home_aliases)
-    away_exact = _team_names('football', away_name, away_aliases)
-    home_folded = {folded for val in home_exact if (folded := _ascii_fold(val))}
-    away_folded = {folded for val in away_exact if (folded := _ascii_fold(val))}
+    matches = find_espn_football_candidates(
+        client,
+        starts_at,
+        home_name,
+        away_name,
+        league_external_id=league_external_id,
+        home_aliases=home_aliases,
+        away_aliases=away_aliases,
+    )
+    return matches[0] if len(matches) == 1 else None
 
-    utc_start = starts_at.astimezone(UTC) if starts_at.tzinfo else starts_at.replace(tzinfo=UTC)
-    days = sorted({(utc_start - timedelta(hours=2)).date(), (utc_start + timedelta(hours=2)).date()})
 
-    slugs: list[str] = []
-    mapped_slug = COMPETITION_TO_ESPN_SLUG.get(str(league_external_id)) if league_external_id else None
-    if mapped_slug:
-        slugs.append(mapped_slug)
-    slugs.append('all')
-
-    for slug in slugs:
-        matched: dict[str, SourceGame] = {}
+def fetch_espn_football_by_id(
+    client: httpx.Client,
+    event_id: str,
+    starts_at: datetime,
+    *,
+    league_external_id: str | None = None,
+) -> SourceGame:
+    if not isinstance(event_id, str) or not event_id.isdecimal():
+        raise SourceError('invalid_identity')
+    _, days = _espn_dates_for(starts_at)
+    for slug in _espn_slugs_for(league_external_id):
         for day in days:
-            for event in fetch_espn_scoreboard(client, slug, day):
-                parsed = _parse_espn_event(event)
-                if not parsed:
+            events = fetch_espn_scoreboard(client, slug, day)
+            default_league = _espn_league_names.get((slug, day.strftime('%Y%m%d')))
+            for event in events:
+                if str(event.get('id') or '') != event_id:
                     continue
-                game, ev_home_names, ev_away_names = parsed
-                if abs((game.starts_at - utc_start).total_seconds()) > 7200:
-                    continue
-                home_ok = any(normal(c) in home_exact or _ascii_fold(c) in home_folded for c in ev_home_names)
-                away_ok = any(normal(c) in away_exact or _ascii_fold(c) in away_folded for c in ev_away_names)
-                if home_ok and away_ok:
-                    matched[game.external_id] = game
-        if len(matched) == 1:
-            return next(iter(matched.values()))
-        if len(matched) > 1:
-            return None
-    return None
+                parsed = _parse_espn_event(event, default_league_name=default_league)
+                if parsed:
+                    return parsed[0]
+    raise SourceError('fixture_unavailable')

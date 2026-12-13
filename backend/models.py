@@ -613,7 +613,10 @@ class ResultBindingRequest(Base):
         UniqueConstraint('game_id', name='uq_result_binding_game'),
         UniqueConstraint('provider', 'fixture_id', name='uq_result_binding_fixture'),
         Index('ix_result_binding_state_next', 'state', 'next_attempt_at'),
-        CheckConstraint("provider IN ('api_football','balldontlie')", name='ck_result_binding_provider'),
+        CheckConstraint(
+            "provider IN ('api_football','espn_football','balldontlie')",
+            name='ck_result_binding_provider',
+        ),
         CheckConstraint("state IN ('pending','bound','needs_review')", name='ck_result_binding_state'),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

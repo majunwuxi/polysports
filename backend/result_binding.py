@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .gamma import normal
-from .models import Game, ResultBindingRequest, Team, TeamAlias
+from .models import Game, League, ResultBindingRequest, Team, TeamAlias
 from .scheduler import db_now, watch_game
 from .sports_sources import (
     SourceError,
@@ -28,6 +28,16 @@ log = logging.getLogger('polysports.result_binding')
 FOOTBALL_SCHEDULE_CACHE_TTL_SECONDS = 1800
 FOOTBALL_SCHEDULE_CACHE_MAX_DAYS = 16
 _football_date_cache: dict[str, tuple[float, list]] = {}
+_API_FOOTBALL_UNAVAILABLE_ERRORS = frozenset({
+    'provider_error_requests',
+    'provider_error_access',
+    'provider_error_token',
+    'provider_error_plan',
+    'missing_api_key',
+    'http_401',
+    'http_403',
+    'http_429',
+})
 
 
 def clear_football_schedule_cache() -> None:
@@ -242,6 +252,8 @@ def process_pending_binding(engine, settings, client):
         away = db.get(Team, game.away_team_id)
         home_aliases = verified_team_names(db, home) if game.sport == 'football' else None
         away_aliases = verified_team_names(db, away) if game.sport == 'football' else None
+        league_id = getattr(game, 'league_id', None)
+        league = db.get(League, league_id) if league_id else None
         ctx = {
             'request_id': request.id,
             'provider': request.provider,
@@ -251,6 +263,7 @@ def process_pending_binding(engine, settings, client):
             'away_name': away.source_name,
             'home_aliases': home_aliases,
             'away_aliases': away_aliases,
+            'league_external_id': league.external_id if league else None,
         }
 
     if ctx['provider'] == 'api_football':
@@ -261,23 +274,76 @@ def process_pending_binding(engine, settings, client):
     matches = None
     diagnostics = {}
     error_code = None
+    resolved_provider = ctx['provider']
     try:
-        matches = find_fixture_candidates(
-            client,
-            key_arg,
-            ctx['sport'],
-            ctx['starts_at'],
-            ctx['home_name'],
-            ctx['away_name'],
-            home_aliases=ctx['home_aliases'],
-            away_aliases=ctx['away_aliases'],
-            diagnostics=diagnostics,
-        )
+        if ctx['provider'] == 'espn_football':
+            from .espn_football import find_espn_football_candidates
+
+            matches = find_espn_football_candidates(
+                client,
+                ctx['starts_at'],
+                ctx['home_name'],
+                ctx['away_name'],
+                league_external_id=ctx['league_external_id'],
+                home_aliases=ctx['home_aliases'],
+                away_aliases=ctx['away_aliases'],
+            )
+        elif ctx['provider'] == 'api_football' and not key_arg:
+            error_code = 'missing_api_key'
+        else:
+            matches = find_fixture_candidates(
+                client,
+                key_arg,
+                ctx['sport'],
+                ctx['starts_at'],
+                ctx['home_name'],
+                ctx['away_name'],
+                home_aliases=ctx['home_aliases'],
+                away_aliases=ctx['away_aliases'],
+                diagnostics=diagnostics,
+            )
     except SourceError as exc:
         error_code = exc.code
     except Exception:
         log.exception('binding_fetch_failed request_id=%s', ctx['request_id'])
         error_code = 'internal_error'
+
+    if (
+        ctx['sport'] == 'football'
+        and ctx['provider'] == 'api_football'
+        and error_code in _API_FOOTBALL_UNAVAILABLE_ERRORS
+    ):
+        try:
+            from .espn_football import find_espn_football_candidates
+
+            espn_matches = find_espn_football_candidates(
+                client,
+                ctx['starts_at'],
+                ctx['home_name'],
+                ctx['away_name'],
+                league_external_id=ctx['league_external_id'],
+                home_aliases=ctx['home_aliases'],
+                away_aliases=ctx['away_aliases'],
+            )
+        except Exception as espn_exc:
+            log.warning(
+                'binding_espn_fallback_failed request_id=%s error=%s',
+                ctx['request_id'],
+                str(espn_exc)[:200],
+            )
+        else:
+            error_code = None
+            matches = espn_matches
+            if espn_matches:
+                resolved_provider = 'espn_football'
+            else:
+                log.info(
+                    'binding_espn_no_match starts_at=%s league=%s home=%s away=%s',
+                    ctx['starts_at'].isoformat(),
+                    ctx['league_external_id'],
+                    ctx['home_name'],
+                    ctx['away_name'],
+                )
 
     with Session(engine) as db, db.begin():
         now = db_now(db)
@@ -321,6 +387,8 @@ def process_pending_binding(engine, settings, client):
                     json.dumps(diagnostics, ensure_ascii=False, default=str),
                 )
             else:
+                if resolved_provider != request.provider:
+                    request.provider = resolved_provider
                 request.state = 'needs_review'
                 fixture_id = unique_nba_fixture_id(ctx['sport'], matches)
                 if fixture_id:
