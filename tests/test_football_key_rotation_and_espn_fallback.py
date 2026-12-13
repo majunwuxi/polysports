@@ -276,4 +276,22 @@ def test_worker_fetch_and_apply_espn_fallback_when_api_football_exhausted(monkey
     monkeypatch.setattr(worker, 'fetch_espn_football_result', lambda *a, **kw: None)
     with pytest.raises(SourceError, match='provider_error_requests'):
         worker.fetch_work(None, job_id, token, settings, None)
+
+    # When key1 fails with quota and key2 fails with provider_error_access, ESPN fallback still activates.
+    sports_sources.clear_api_football_key_cooldowns()
+    multi_settings = S(
+        api_football_key=S(get_secret_value=lambda: 'exhausted-key'),
+        api_football_keys=S(get_secret_value=lambda: 'bad-access-key'),
+        balldontlie_key=None,
+    )
+
+    def fetch_by_key(provider, key, ext_id, client):
+        if key == 'exhausted-key':
+            raise SourceError('provider_error_requests')
+        raise SourceError('provider_error_access')
+
+    monkeypatch.setattr(worker, 'fetch_game', fetch_by_key)
+    monkeypatch.setattr(worker, 'fetch_espn_football_result', lambda *a, **kw: espn_payload)
+    payload2 = worker.fetch_work(None, job_id, token, multi_settings, None)
+    assert payload2.provider == 'espn_football'
     sports_sources.clear_api_football_key_cooldowns()

@@ -50,6 +50,16 @@ EXTERNAL_SYNC_ACTIVE_SECONDS = 60
 EXTERNAL_SYNC_QUIET_SECONDS = 300
 FOOTBALL_POLL_CACHE_TTL_SECONDS = 150
 _BEIJING_TZ = timezone(timedelta(hours=8))
+_ESPN_FALLBACK_ERRORS = frozenset({
+    'provider_error_requests',
+    'provider_error_access',
+    'provider_error_token',
+    'provider_error_plan',
+    'missing_api_key',
+    'http_401',
+    'http_403',
+    'http_429',
+})
 _football_poll_cache: dict[str, tuple[float, object]] = {}
 
 
@@ -110,32 +120,8 @@ def _collect_due_football_batch_ids(
 def _defer_due_api_football_work(
     db: Session, now: datetime, reset_at: datetime, *, exclude_job_id: uuid.UUID | None = None
 ) -> None:
-    bound_watch_ids = (
-        select(WatchedGame.id)
-        .join(ResultBindingRequest, ResultBindingRequest.game_id == WatchedGame.game_id)
-        .where(
-            ResultBindingRequest.provider == 'api_football',
-            ResultBindingRequest.state == 'bound',
-        )
-    )
-    job_stmt = (
-        update(Job)
-        .where(
-            Job.kind == 'result_poll',
-            Job.status == 'pending',
-            Job.due_at < reset_at,
-            Job.watched_game_id.in_(bound_watch_ids),
-        )
-        .values(
-            due_at=reset_at,
-            last_error_code='provider_error_requests',
-            last_error_summary='API-Football 当日配额已耗尽，已顺延至次日 UTC 00:05 自动重试',
-            updated_at=now,
-        )
-    )
-    if exclude_job_id is not None:
-        job_stmt = job_stmt.where(Job.id != exclude_job_id)
-    db.execute(job_stmt)
+    # Keep sibling result_poll jobs on schedule so ESPN fallback can resolve them;
+    # only defer pending api_football bindings because bindings have no ESPN source.
     db.execute(
         update(ResultBindingRequest)
         .where(
@@ -281,7 +267,7 @@ def fetch_work(engine, job_id, token, settings, client):
             try:
                 return call_with_api_football_keys(api_football_keys, _poll_football)
             except SourceError as exc:
-                if exc.code not in ('provider_error_requests', 'missing_api_key') or not fallback_ctx:
+                if exc.code not in _ESPN_FALLBACK_ERRORS or not fallback_ctx:
                     raise
                 try:
                     espn_game = fetch_espn_football_result(
@@ -309,6 +295,14 @@ def fetch_work(engine, job_id, token, settings, client):
                         espn_game.provider_status,
                     )
                     return espn_game
+                log.info(
+                    'espn_fallback_no_match game_external_id=%s league=%s home=%s away=%s api_error=%s',
+                    fallback_ctx['game_external_id'],
+                    fallback_ctx['league_external_id'],
+                    fallback_ctx['home_name'],
+                    fallback_ctx['away_name'],
+                    exc.code,
+                )
                 raise
         return call_with_api_football_keys(api_football_keys, lambda k: fetch_schedule(provider, k, start, client))
     secret = settings.balldontlie_key
