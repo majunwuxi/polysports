@@ -115,6 +115,7 @@ def test_football_directory_backfilled_teams_share_polymarket_aliases():
         'Orgryte IS':'Örgryte IS', 'PK-35 Vantaa':'PK-35',
         'Turku PS':'TPS Turku', 'Aldosivi':'CA Aldosivi',
         'Valerenga':'Vålerenga Fotball', 'Sandefjord':'Sandefjord Fotball',
+        'Tottenham Hotspur':'Tottenham Hotspur FC', 'Braga':'SC Braga',
     }
     for api_name,polymarket_name in pairs.items():
         assert football_name_variants(api_name)==football_name_variants(polymarket_name), api_name

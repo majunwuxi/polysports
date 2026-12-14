@@ -227,7 +227,8 @@
     "logo": "https://thumb.wikimedia.org/wikipedia/en/thumb/b/b4/Tottenham_Hotspur.svg/960px-Tottenham_Hotspur.svg.png?utm_source=en.wikipedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
     "leagues": "EPL",
     "aliases": [
-      "Tottenham Hotspur FC"
+      "Tottenham Hotspur FC",
+      "Tottenham Hotspur"
     ]
   },
   "48": {
@@ -1535,7 +1536,10 @@
     "name_zh": "布拉加",
     "country": "Portugal",
     "logo": "https://media.api-sports.io/football/teams/217.png",
-    "leagues": "PRIMEIRA"
+    "leagues": "PRIMEIRA",
+    "aliases": [
+      "Braga"
+    ]
   },
   "222": {
     "name_en": "Boavista",

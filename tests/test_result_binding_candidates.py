@@ -175,6 +175,8 @@ def test_worker_football_passes_verified_aliases(monkeypatch):
     ('CA Rosario Central', 'CA Gimnasia y Esgrima de Mendoza', 'Rosario Central', 'Gimnasia M.'),
     ('Sandefjord Fotball', 'Vålerenga Fotball', 'Sandefjord', 'Valerenga'),
     ('Sandefjord Fotball', 'Vålerenga Fotball', 'Sandefjord', 'Valerenga IF'),
+    ('Hull City AFC', 'Tottenham Hotspur FC', 'Hull City', 'Tottenham Hotspur'),
+    ('Sport Lisboa e Benfica', 'SC Braga', 'Benfica', 'Braga'),
 ])
 def test_football_catalog_matches_reported_team_aliases(home, away, api_home, api_away):
     rows = [fixture('1', api_home, api_away)]
