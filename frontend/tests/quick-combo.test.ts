@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -440,6 +442,150 @@ describe('快速组合时间窗与页面交互', () => {
     expect(yesBtn.classes()).toContain('is-filled')
     expect(yesBtn.classes()).toContain('is-selected')
     expect(view.find('.combo-tray').text()).toContain('已选 1 腿')
+
+    view.unmount()
+  })
+
+  it('展示让球市场并排序、比赛头显示中英文队名且样式保留顶部吸顶', async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/v1/quick-combo/games?sport=football')) {
+        return Promise.resolve(
+          json({
+            observed_at: '2026-12-08T00:25:00Z',
+            failed_count: 0,
+            items: [
+              {
+                id: 'g-fb-spread',
+                provider: 'polymarket',
+                sport: 'football',
+                starts_at: '2026-12-08T01:30:00Z',
+                status: 'scheduled',
+                home_team: team('Arsenal', '阿森纳'),
+                away_team: { ...team('Chelsea', ''), name_zh: null, translation_status: 'missing' },
+                league: { name: '英超' },
+                events: [
+                  {
+                    id: 'ev-fb',
+                    title: 'Arsenal vs Chelsea',
+                    slug: 'arsenal-chelsea',
+                    markets: [
+                      {
+                        id: 'm-fb-spread',
+                        group: 'Spread: Arsenal (-1.5)',
+                        question: 'Spread: Arsenal (-1.5)',
+                        type: 'spreads',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [
+                          { label: 'Arsenal -1.5', price: '0.41' },
+                          { label: 'Chelsea +1.5', price: '0.59' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      }
+      if (url.startsWith('/api/v1/quick-combo/games?sport=nba')) {
+        return Promise.resolve(
+          json({
+            observed_at: '2026-12-08T00:26:00Z',
+            failed_count: 0,
+            items: [
+              {
+                id: 'g-nba-spread',
+                provider: 'polymarket',
+                sport: 'nba',
+                starts_at: '2026-12-08T02:00:00Z',
+                status: 'scheduled',
+                home_team: team('Pacers', '印第安纳步行者'),
+                away_team: team('Warriors', '金州勇士'),
+                league: { name: 'NBA' },
+                events: [
+                  {
+                    id: 'ev-nba',
+                    title: 'Pacers vs. Warriors',
+                    slug: 'pacers-warriors',
+                    markets: [
+                      {
+                        id: 'm-nba-spread-45',
+                        group: 'Spread: Warriors (-4.5)',
+                        question: 'Spread: Warriors (-4.5)',
+                        type: 'spreads',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [
+                          { label: 'Warriors -4.5', price: '0.38' },
+                          { label: 'Pacers +4.5', price: '0.62' },
+                        ],
+                      },
+                      {
+                        id: 'm-nba-spread-15',
+                        group: 'Spread: Warriors (-1.5)',
+                        question: 'Spread: Warriors (-1.5)',
+                        type: 'spreads',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [
+                          { label: 'Warriors -1.5', price: '0.51' },
+                          { label: 'Pacers +1.5', price: '0.49' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      }
+      if (url === '/api/v1/games/g-nba-spread/prepare-selection' && init?.method === 'POST') {
+        return Promise.resolve(json({ market_link_id: 'link-spread', outcome_id: 'out-spread' }))
+      }
+      if (url === '/api/v1/combo-legs/link-spread/out-spread') {
+        return Promise.resolve(json({ accepting_orders: true }))
+      }
+      return Promise.resolve(json({}))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = mount(QuickCombo, { global: { plugins: [router] } })
+    await flushPromises()
+
+    // 足球：显示让球分组，且主队有中文+英文，客队中文缺失时不重复显示英文
+    expect(view.find('.quick-combo-group h3').text()).toBe('让球')
+    const fbPrimaries = view.findAll('.quick-combo-team-primary').map(el => el.text())
+    const fbEnglish = view.findAll('.quick-combo-team-en').map(el => el.text())
+    expect(fbPrimaries).toEqual(['阿森纳', 'Chelsea'])
+    expect(fbEnglish).toEqual(['Arsenal'])
+
+    // 切换到 NBA：显示中英文队名、按绝对值升序展示让球盘口并支持加入组合
+    const nbaBtn = view.findAll('button.quick-combo-tab').find(b => b.text() === 'NBA')!
+    await nbaBtn.trigger('click')
+    await flushPromises()
+
+    expect(view.findAll('.quick-combo-team-primary').map(el => el.text())).toEqual(['印第安纳步行者', '金州勇士'])
+    expect(view.findAll('.quick-combo-team-en').map(el => el.text())).toEqual(['Pacers', 'Warriors'])
+    expect(view.find('.quick-combo-group h3').text()).toBe('让球')
+    expect(view.findAll('.quick-combo-market h4').map(el => el.text())).toEqual([
+      'Spread: Warriors (-1.5)',
+      'Spread: Warriors (-4.5)',
+    ])
+
+    const spreadBtn = view.findAll('button.quick-combo-outcome').find(b => b.text().includes('Warriors -1.5'))!
+    await spreadBtn.trigger('click')
+    await flushPromises()
+    expect(view.find('.combo-tray').text()).toContain('已选 1 腿')
+    const saved = JSON.parse(localStorage.getItem('polysports_combo_legs') || '[]')
+    expect(saved[0].label).toBe('印第安纳步行者 对 金州勇士 · Spread: Warriors (-1.5) · Warriors -1.5')
+
+    // 校验样式表：比赛头部吸顶且卡片容器为 block 布局以允许吸顶跨完整高度生效
+    const css = readFileSync(resolve(__dirname, '../src/style.css'), 'utf8')
+    expect(css).toMatch(/\.quick-combo-game\s*\{[^}]*display:\s*block/)
+    expect(css).toMatch(/\.quick-combo-game-head\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0/)
 
     view.unmount()
   })

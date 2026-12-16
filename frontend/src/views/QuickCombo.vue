@@ -85,6 +85,13 @@ const comboPrompt = computed(() => message.value === '已加入组合，可继�
 
 const teamName = (team: Team) => team.name_zh || team.source_name
 
+const teamEnglishName = (team: Team) => {
+  const en = team.source_name?.trim() || ''
+  const zh = team.name_zh?.trim() || ''
+  if (!en || !zh || en === zh) return ''
+  return en
+}
+
 const totalLine = (market: Market) => {
   const text = String(market.group || market.question || '')
   const match = text.match(/-?\d+(?:\.\d+)?/)
@@ -100,15 +107,41 @@ const compareTotals = (a: { market: Market }, b: { market: Market }) => {
   return left - right || String(a.market.id).localeCompare(String(b.market.id))
 }
 
+const spreadSortKey = (market: Market) => {
+  const primaryText = String(market.group || market.question || '')
+  const primaryMatch = primaryText.match(/-?\d+(?:\.\d+)?/)
+  const fallbackText = String(market.outcomes?.[0]?.label || '')
+  const match = primaryMatch || fallbackText.match(/-?\d+(?:\.\d+)?/)
+  const sourceText = primaryMatch ? primaryText : fallbackText
+  if (!match || match.index === undefined) {
+    return { hasLine: false, prefix: '', absLine: Number.POSITIVE_INFINITY, line: Number.POSITIVE_INFINITY }
+  }
+  const line = Number.parseFloat(match[0])
+  const prefix = sourceText.slice(0, match.index).replace(/[:()\s]+$/g, '').trim().toLowerCase()
+  return { hasLine: true, prefix, absLine: Math.abs(line), line }
+}
+
+const compareSpreads = (a: { market: Market }, b: { market: Market }) => {
+  const left = spreadSortKey(a.market)
+  const right = spreadSortKey(b.market)
+  if (left.hasLine !== right.hasLine) return left.hasLine ? -1 : 1
+  if (left.prefix !== right.prefix) return left.prefix.localeCompare(right.prefix)
+  if (left.absLine !== right.absLine) return left.absLine - right.absLine
+  if (left.line !== right.line) return left.line - right.line
+  return String(a.market.id).localeCompare(String(b.market.id))
+}
+
 function marketGroupsForGame(game: QuickComboGame) {
   const defs =
     game.sport === 'football'
       ? [
           { type: 'moneyline', label: '胜平负' },
+          { type: 'spreads', label: '让球' },
           { type: 'totals', label: '大小球' },
         ]
       : [
           { type: 'moneyline', label: '胜负' },
+          { type: 'spreads', label: '让球' },
           { type: 'totals', label: '大小球' },
         ]
 
@@ -123,6 +156,7 @@ function marketGroupsForGame(game: QuickComboGame) {
     .map(def => {
       const items = flatMarkets.filter(entry => entry.market.type === def.type)
       if (def.type === 'totals') items.sort(compareTotals)
+      else if (def.type === 'spreads') items.sort(compareSpreads)
       return { ...def, items }
     })
     .filter(group => group.items.length > 0)
@@ -499,7 +533,15 @@ onDeactivated(() => {
                 title="查看比赛详情"
                 @click="onMatchupClick($event, game)"
               >
-                {{ teamName(game.home_team) }} <span class="quick-combo-vs">VS</span> {{ teamName(game.away_team) }}
+                <span class="quick-combo-team">
+                  <span class="quick-combo-team-primary">{{ teamName(game.home_team) }}</span>
+                  <span v-if="teamEnglishName(game.home_team)" class="quick-combo-team-en">{{ teamEnglishName(game.home_team) }}</span>
+                </span>
+                <span class="quick-combo-vs">VS</span>
+                <span class="quick-combo-team">
+                  <span class="quick-combo-team-primary">{{ teamName(game.away_team) }}</span>
+                  <span v-if="teamEnglishName(game.away_team)" class="quick-combo-team-en">{{ teamEnglishName(game.away_team) }}</span>
+                </span>
               </a>
             </h2>
           </header>

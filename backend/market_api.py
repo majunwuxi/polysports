@@ -296,7 +296,7 @@ def quick_combo_games(
             for row in rows
         ]
 
-    allowed_types = frozenset({'moneyline', 'totals'})
+    allowed_types = frozenset({'moneyline', 'spreads', 'totals'})
 
     def _filter_events(live: dict) -> list[dict]:
         if live.get('match_status') != 'source_identity':

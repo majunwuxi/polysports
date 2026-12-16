@@ -159,6 +159,15 @@ def test_quick_combo_filters_markets_hides_empty_games_and_applies_football_disp
                                 'outcomes': [{'label': 'Yes', 'price': '0.4'}],
                             },
                             {
+                                'id': 'm-unsupported',
+                                'type': 'points',
+                                'closed': False,
+                                'accepting_orders': True,
+                                'group': 'Player Points',
+                                'question': 'Player Points',
+                                'outcomes': [{'label': 'Over', 'price': '0.5'}],
+                            },
+                            {
                                 'id': 'm-closed',
                                 'type': 'totals',
                                 'closed': True,
@@ -190,7 +199,7 @@ def test_quick_combo_filters_markets_hides_empty_games_and_applies_football_disp
                 ],
             }
         if source_id == '102':
-            # 无可用盘口（只有 spreads 或已停单）→ 应隐藏整场比赛
+            # 无可用盘口（只有不支持的类型 points 或已停单）→ 应隐藏整场比赛
             return {
                 'match_status': 'source_identity',
                 'observed_at': t0.isoformat(),
@@ -201,8 +210,8 @@ def test_quick_combo_filters_markets_hides_empty_games_and_applies_football_disp
                         'slug': 'liv-eve',
                         'markets': [
                             {
-                                'id': 'm-2-spread',
-                                'type': 'spreads',
+                                'id': 'm-2-points',
+                                'type': 'points',
                                 'closed': False,
                                 'accepting_orders': True,
                                 'outcomes': [{'label': 'Yes', 'price': '0.5'}],
@@ -237,12 +246,12 @@ def test_quick_combo_filters_markets_hides_empty_games_and_applies_football_disp
     assert 'games.league_id IN' in sql
     assert 'ORDER BY games.starts_at, games.id' in sql
 
-    # 仅返回 g1，且只保留 moneyline 与 totals 的开放可接单盘口
+    # 仅返回 g1，且只保留 moneyline、spreads 与 totals 的开放可接单盘口
     assert data['failed_count'] == 1
     assert len(data['items']) == 1
     item = data['items'][0]
     assert item['id'] == str(g1.id)
-    assert [m['id'] for m in item['events'][0]['markets']] == ['m-ml', 'm-tot']
+    assert [m['id'] for m in item['events'][0]['markets']] == ['m-ml', 'm-spread', 'm-tot']
     assert all(
         outcome['has_filled_order'] is False
         for market in item['events'][0]['markets']
@@ -458,3 +467,66 @@ def test_quick_combo_annotates_filled_outcomes_and_does_not_mutate_live_payload(
         assert 'asset_ids' in raw_market
         for raw_outcome in raw_market['outcomes']:
             assert 'has_filled_order' not in raw_outcome
+
+
+def test_quick_combo_includes_nba_game_with_only_spreads_market(monkeypatch):
+    t0 = datetime(2026, 12, 8, 2, 0, tzinfo=UTC)
+    home, away = _make_team('nba', 'Warriors', '金州勇士'), _make_team('nba', 'Pacers', '印第安纳步行者')
+    game = _make_game(sport='nba', external_id='301', starts_at=t0 + timedelta(minutes=20), home=home, away=away)
+
+    class SessionMock:
+        def __init__(self, engine):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def scalars(self, query):
+            return [game]
+
+        def execute(self, *args, **kwargs):
+            return SimpleNamespace(all=lambda: [])
+
+    monkeypatch.setattr(market_api, 'Session', SessionMock)
+    monkeypatch.setattr(market_api, 'game_prefetch', lambda db, rows: ({home.id: home, away.id: away}, {}))
+
+    import backend.live_markets as live_markets
+
+    monkeypatch.setattr(
+        live_markets,
+        'fetch_live_markets',
+        lambda *args, **kwargs: {
+            'match_status': 'source_identity',
+            'observed_at': t0.isoformat(),
+            'events': [
+                {
+                    'id': 'ev-nba-spread',
+                    'title': 'Warriors vs. Pacers',
+                    'slug': 'warriors-pacers',
+                    'markets': [
+                        {
+                            'id': 'm-nba-spread',
+                            'type': 'spreads',
+                            'closed': False,
+                            'accepting_orders': True,
+                            'group': 'Spread: Warriors (-1.5)',
+                            'question': 'Spread: Warriors (-1.5)',
+                            'outcomes': [
+                                {'label': 'Warriors -1.5', 'price': '0.52'},
+                                {'label': 'Pacers +1.5', 'price': '0.48'},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    resp = market_api.quick_combo_games(_request(), sport='nba', start=t0, end=t0 + timedelta(minutes=80))
+    data = resp['data']
+    assert data['failed_count'] == 0
+    assert len(data['items']) == 1
+    assert [m['id'] for m in data['items'][0]['events'][0]['markets']] == ['m-nba-spread']
