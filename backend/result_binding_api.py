@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from . import auth
 from .models import Game, League, ResultBindingRequest, Team
+from .result_binding import retry_binding_now
 from .scheduler import db_now, revive_watch_poll, watch_game
 
 router = APIRouter(prefix='/api/v1')
@@ -152,3 +153,57 @@ def confirm_binding(request: Request, game_id: uuid.UUID, body: ConfirmBinding):
             return {'data': binding_data(item), 'request_id': request.state.request_id}
     except IntegrityError:
         return auth.error(request, 409, 'BINDING_CONFLICT', '此外部赛事已绑定其他比赛')
+
+
+@router.post('/games/{game_id}/result-binding/retry')
+def retry_binding(request: Request, game_id: uuid.UUID):
+    result = retry_binding_now(
+        request.app.state.engine,
+        request.app.state.settings,
+        request.app.state.market_client,
+        game_id,
+    )
+    if result is None:
+        return auth.error(request, 404, 'NOT_FOUND', '赛事绑定请求不存在')
+    return {'data': result, 'request_id': request.state.request_id}
+
+
+@router.post('/result-bindings/retry')
+def retry_pending_bindings(
+    request: Request,
+    sport: Literal['football', 'nba'] = Query('football'),
+    limit: int = Query(20, ge=1, le=20),
+):
+    with Session(request.app.state.engine) as db:
+        game_ids = list(
+            db.scalars(
+                select(ResultBindingRequest.game_id)
+                .join(Game, Game.id == ResultBindingRequest.game_id)
+                .where(
+                    Game.sport == sport,
+                    Game.provider == 'polymarket',
+                    ResultBindingRequest.state == 'pending',
+                )
+                .order_by(Game.starts_at, Game.id)
+                .limit(limit)
+            )
+        )
+    matched = 0
+    still_pending = 0
+    for gid in game_ids:
+        result = retry_binding_now(
+            request.app.state.engine,
+            request.app.state.settings,
+            request.app.state.market_client,
+            gid,
+        )
+        if result is None:
+            continue
+        if result.get('state') in ('needs_review', 'bound'):
+            matched += 1
+        elif result.get('state') == 'pending':
+            still_pending += 1
+    return {
+        'data': {'attempted': len(game_ids), 'matched': matched, 'pending': still_pending},
+        'request_id': request.state.request_id,
+    }

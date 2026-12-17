@@ -225,47 +225,39 @@ def unique_nba_fixture_id(sport, matches):
     return ident if isinstance(ident, str) and ident.isascii() and ident.isdigit() and len(ident) <= 255 else None
 
 
-def process_pending_binding(engine, settings, client):
-    """两阶段处理待绑定请求：短事务领单 -> 释放连接后拉取外部赛程 -> 短事务落库。"""
-    with Session(engine) as db, db.begin():
-        now = db_now(db)
-        request = db.scalar(
-            select(ResultBindingRequest)
-            .where(
-                or_(
-                    ResultBindingRequest.state == 'pending',
-                    and_(ResultBindingRequest.state == 'needs_review', ResultBindingRequest.provider == 'balldontlie'),
-                ),
-                ResultBindingRequest.next_attempt_at <= now,
-            )
-            .order_by(ResultBindingRequest.next_attempt_at)
-            .with_for_update(skip_locked=True)
-            .limit(1)
-        )
-        if request is None:
-            return False
-        # 短暂占用下次探测时间作为跨进程租约，防止在释放连接期间被其他 worker 重复领取
-        request.next_attempt_at = now + timedelta(minutes=2)
-        request.updated_at = now
-        game = db.get(Game, request.game_id)
-        home = db.get(Team, game.home_team_id)
-        away = db.get(Team, game.away_team_id)
-        home_aliases = verified_team_names(db, home) if game.sport == 'football' else None
-        away_aliases = verified_team_names(db, away) if game.sport == 'football' else None
-        league_id = getattr(game, 'league_id', None)
-        league = db.get(League, league_id) if league_id else None
-        ctx = {
-            'request_id': request.id,
-            'provider': request.provider,
-            'sport': game.sport,
-            'starts_at': game.starts_at,
-            'home_name': home.source_name,
-            'away_name': away.source_name,
-            'home_aliases': home_aliases,
-            'away_aliases': away_aliases,
-            'league_external_id': league.external_id if league else None,
-        }
+def _binding_snapshot(request) -> dict:
+    return {
+        'state': request.state,
+        'provider': request.provider,
+        'fixture_id': request.fixture_id,
+        'candidates': request.candidates,
+        'error_code': request.last_error_code,
+        'next_attempt_at': request.next_attempt_at.isoformat() if request.next_attempt_at else None,
+    }
 
+
+def _build_binding_ctx(db, request) -> dict:
+    game = db.get(Game, request.game_id)
+    home = db.get(Team, game.home_team_id)
+    away = db.get(Team, game.away_team_id)
+    home_aliases = verified_team_names(db, home) if game.sport == 'football' else None
+    away_aliases = verified_team_names(db, away) if game.sport == 'football' else None
+    league_id = getattr(game, 'league_id', None)
+    league = db.get(League, league_id) if league_id else None
+    return {
+        'request_id': request.id,
+        'provider': request.provider,
+        'sport': game.sport,
+        'starts_at': game.starts_at,
+        'home_name': home.source_name,
+        'away_name': away.source_name,
+        'home_aliases': home_aliases,
+        'away_aliases': away_aliases,
+        'league_external_id': league.external_id if league else None,
+    }
+
+
+def _fetch_binding_candidates(ctx: dict, settings, client) -> tuple[list | None, str | None, str, dict]:
     if ctx['provider'] == 'api_football':
         key_arg = api_football_keys_from_settings(settings)
     else:
@@ -345,13 +337,19 @@ def process_pending_binding(engine, settings, client):
                     ctx['away_name'],
                 )
 
+    return matches, error_code, resolved_provider, diagnostics
+
+
+def _apply_binding_result(
+    engine, ctx: dict, matches: list | None, error_code: str | None, resolved_provider: str, diagnostics: dict
+) -> dict | None:
     with Session(engine) as db, db.begin():
         now = db_now(db)
         request = db.scalar(
             select(ResultBindingRequest).where(ResultBindingRequest.id == ctx['request_id']).with_for_update()
         )
         if request is None or request.state not in ('pending', 'needs_review'):
-            return True
+            return None
         previous_error = request.last_error_code
         next_delay = timedelta(minutes=10)
         next_attempt_at = None
@@ -418,4 +416,57 @@ def process_pending_binding(engine, settings, client):
                             request.last_error_code = 'fixture_already_bound'
         request.updated_at = now
         request.next_attempt_at = next_attempt_at or (now + next_delay)
-        return True
+        return _binding_snapshot(request)
+
+
+def process_pending_binding(engine, settings, client):
+    """两阶段处理待绑定请求：短事务领单 -> 释放连接后拉取外部赛程 -> 短事务落库。"""
+    with Session(engine) as db, db.begin():
+        now = db_now(db)
+        request = db.scalar(
+            select(ResultBindingRequest)
+            .where(
+                or_(
+                    ResultBindingRequest.state == 'pending',
+                    and_(ResultBindingRequest.state == 'needs_review', ResultBindingRequest.provider == 'balldontlie'),
+                ),
+                ResultBindingRequest.next_attempt_at <= now,
+            )
+            .order_by(ResultBindingRequest.next_attempt_at)
+            .with_for_update(skip_locked=True)
+            .limit(1)
+        )
+        if request is None:
+            return False
+        # 短暂占用下次探测时间作为跨进程租约，防止在释放连接期间被其他 worker 重复领取
+        request.next_attempt_at = now + timedelta(minutes=2)
+        request.updated_at = now
+        ctx = _build_binding_ctx(db, request)
+
+    matches, error_code, resolved_provider, diagnostics = _fetch_binding_candidates(ctx, settings, client)
+    _apply_binding_result(engine, ctx, matches, error_code, resolved_provider, diagnostics)
+    return True
+
+
+def retry_binding_now(engine, settings, client, game_id: uuid.UUID) -> dict | None:
+    """手动立即重新查询一场待绑定赛事的外部赛程，跳过计划等待时间。"""
+    with Session(engine) as db, db.begin():
+        now = db_now(db)
+        request = db.scalar(
+            select(ResultBindingRequest).where(ResultBindingRequest.game_id == game_id).with_for_update()
+        )
+        if request is None:
+            return None
+        if request.state != 'pending':
+            return _binding_snapshot(request)
+        request.next_attempt_at = now + timedelta(minutes=2)
+        request.updated_at = now
+        ctx = _build_binding_ctx(db, request)
+
+    matches, error_code, resolved_provider, diagnostics = _fetch_binding_candidates(ctx, settings, client)
+    updated = _apply_binding_result(engine, ctx, matches, error_code, resolved_provider, diagnostics)
+    if updated is not None:
+        return updated
+    with Session(engine) as db:
+        row = db.scalar(select(ResultBindingRequest).where(ResultBindingRequest.game_id == game_id))
+        return _binding_snapshot(row) if row else None

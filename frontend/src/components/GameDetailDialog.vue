@@ -243,6 +243,26 @@ async function confirmBinding(id: string) {
   }
 }
 
+async function retryBinding() {
+  if (!detail.value || detailBindingBusy.value) return
+  detailBindingBusy.value = true
+  try {
+    binding.value = await api('/games/' + detail.value.id + '/result-binding/retry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrf },
+      body: '{}',
+    })
+    emit('binding-confirmed')
+    if (binding.value?.state === 'bound') message.value = '已自动绑定赛果来源。'
+    else if (binding.value?.state === 'needs_review') message.value = '已匹配到候选赛程，请核对后确认绑定。'
+    else message.value = '暂未找到匹配赛程，稍后可再次查询。'
+  } catch (e) {
+    message.value = e instanceof Error ? e.message : '立即匹配失败'
+  } finally {
+    detailBindingBusy.value = false
+  }
+}
+
 async function selectOutcome(event: any, market: any, outcome: any, index: string | number) {
   if (!detail.value || mappingBusy.value) return
   const selectionRequest = detailRequest
@@ -544,7 +564,12 @@ defineExpose({ open, close, silentRefresh, openGameId, isOpen })
       </section>
       <section v-if="binding" class="welcome-card detail">
         <h3>外部赛果绑定</h3>
-        <p>状态：{{ binding.state }} <span v-if="binding.error_code">· {{ binding.error_code }}</span></p>
+        <p>
+          状态：{{ binding.state }} <span v-if="binding.error_code">· {{ binding.error_code }}</span>
+          <button v-if="binding.state === 'pending'" type="button" class="text-button" :disabled="detailBindingBusy" @click="retryBinding">
+            {{ detailBindingBusy ? '匹配中…' : '立即匹配' }}
+          </button>
+        </p>
         <p v-for="candidate in binding.candidates" :key="candidate.id">
           {{ candidate.home }} 对 {{ candidate.away }} · {{ formatDateTime(candidate.starts_at) }} UTC+8 ·
           {{ candidate.league || 'NBA' }}

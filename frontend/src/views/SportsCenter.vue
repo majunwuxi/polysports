@@ -261,6 +261,35 @@ async function confirmSummaryBinding(item:any,candidate:any){
   }catch(e){bindingActionError.value=e instanceof Error?e.message:'确认绑定失败，请刷新后重试。'}
   finally{bindingBusy.value=null}
 }
+async function retrySummaryBinding(item:any){
+  if(bindingBusy.value)return
+  bindingBusy.value='retry:'+item.game_id
+  bindingActionError.value=''
+  try{
+    const result=await api('/games/'+item.game_id+'/result-binding/retry',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:'{}'})
+    await Promise.all([loadBindingSummary(),load()])
+    if(result?.state==='bound')message.value=item.home+' 对 '+item.away+' 已自动绑定。'
+    else if(result?.state==='needs_review')message.value=item.home+' 对 '+item.away+' 已匹配到 '+(Array.isArray(result.candidates)?result.candidates.length:0)+' 个候选，请确认绑定。'
+    else message.value=item.home+' 对 '+item.away+' 暂未找到匹配赛程'+(result?.error_code&&result.error_code!=='no_matching_fixture'?'（'+result.error_code+'）':'')+'。'
+  }catch(e){bindingActionError.value=e instanceof Error?e.message:'立即匹配失败，请稍后重试。'}
+  finally{bindingBusy.value=null}
+}
+async function retryAllSummaryBindings(){
+  if(bindingBusy.value)return
+  bindingBusy.value='retry-all'
+  bindingActionError.value=''
+  try{
+    const result=await api('/result-bindings/retry?sport=football',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf},body:'{}'})
+    await Promise.all([loadBindingSummary(),load()])
+    const matched=Number(result?.matched||0)
+    const pending=Number(result?.pending||0)
+    message.value='已重查 '+Number(result?.attempted||0)+' 场赛事：匹配成功 '+matched+' 场，待匹配 '+pending+' 场。'
+  }catch(e){bindingActionError.value=e instanceof Error?e.message:'批量立即匹配失败，请稍后重试。'}
+  finally{bindingBusy.value=null}
+}
+function onBindingUpdated(){
+  void Promise.all([loadBindingSummary(),load()])
+}
 const followBusy=ref<string|null>(null)
 async function followGame(game:Game) {
   if(followBusy.value)return
@@ -364,7 +393,7 @@ onDeactivated(()=>{
   <AppSidebar :open="menuOpen" @toggle="menuOpen=!menuOpen" />
   <main class="workspace"><AppTopbar :breadcrumb="'工作台 / '+title()" :username="session.username" @sign-out="signOut" />
     <div class="page-heading"><div><p class="eyebrow">MATCH CENTER · UTC+8</p><h1>{{title()}}</h1><p class="muted">时间显示为北京时间；赛事由配置的数据源提供。</p></div></div>
-    <ResultBindingSummary id="binding-summary" v-if="sport()==='football'" :summary="bindingSummary" :loading="bindingSummaryLoading" :error="bindingSummaryError" :action-error="bindingActionError" :busy="bindingBusy" :expanded="expandedBinding" @refresh="loadBindingSummary" @open="openSummaryBinding" @confirm="confirmSummaryBinding" />
+    <ResultBindingSummary id="binding-summary" v-if="sport()==='football'" :summary="bindingSummary" :loading="bindingSummaryLoading" :error="bindingSummaryError" :action-error="bindingActionError" :busy="bindingBusy" :expanded="expandedBinding" @refresh="loadBindingSummary" @open="openSummaryBinding" @confirm="confirmSummaryBinding" @retry="retrySummaryBinding" @retry-all="retryAllSummaryBindings" />
 <div class="game-tools"><RouterLink :to="{query:route.query.watched==='1'?{}:{watched:'1'}}">{{route.query.watched==='1'?'查看全部赛事':'只看关注'}}</RouterLink><label for="range">赛事范围</label><select id="range" v-model="selectedRange" @change="load()"><option value="upcoming">{{sport()==='football'?'过去 2 小时 30 分至未来 18 小时':'过去 3 小时至未来 18 小时'}}</option><option value="history">历史赛事</option></select><button class="text-button" @click="load()">刷新</button></div>
     <p class="muted" v-if="lastSync">{{lastSync.started_at ? '最近同步' : '计划同步'}}：{{formatDateTime(lastSync.started_at || lastSync.scheduled_for)}} UTC+8 · {{lastSync.status === 'succeeded' ? '成功' : lastSync.status === 'failed' ? '失败' : lastSync.status === 'queued' ? '排队中' : lastSync.status === 'running' ? '进行中' : '未知'}}<span v-if="lastSync.error_code">（{{lastSync.error_code}}）</span></p><p class="muted" v-else>尚无同步记录。</p><p v-if="!detailModal?.isOpen" role="status" class="form-message">{{message}}</p><p v-if="loading && !games.length">正在加载…</p><p v-else-if="!games.length && !message" class="muted">暂无已保存赛事。若尚未同步，请先配置数据源并运行同步命令。</p>
     <div class="games-list">
@@ -381,7 +410,7 @@ onDeactivated(()=>{
       @open-draft="draftOpen = true; checkDraft()"
       @combo-draft-updated="onDetailDraftUpdated"
       @team-updated="onTeamUpdated"
-      @binding-confirmed="load()"
+      @binding-confirmed="onBindingUpdated"
     />
     <aside v-if="comboDraft.length" class="combo-tray" aria-label="组合草稿">
       <div class="combo-tray-actions">

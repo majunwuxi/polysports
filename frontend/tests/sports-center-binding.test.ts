@@ -148,3 +148,46 @@ it('绑定统计失败不阻塞赛事列表',async()=>{
   expect(view.text()).toContain('苏格兰')
   view.unmount()
 })
+
+it('自动匹配中的赛事支持单场手动立即匹配与批量立即匹配全部',async()=>{
+  let round=0
+  const pending={...summary,totals:{total:2,bound:0,pending:2,needs_review:0,unbound:2,ready_to_confirm:0},items:[],pending_items:[
+    {...summary.items[0],state:'pending',candidates:[],error_code:'no_matching_fixture'},
+    {...summary.items[0],game_id:'g2',home:'贝尔格莱德红星',away:'特拉布宗',state:'pending',candidates:[],error_code:'no_matching_fixture'},
+  ]}
+  const fetchMock=vi.fn((url:string,options?:RequestInit)=>{
+    if(url.startsWith('/api/v1/result-bindings/summary')){
+      round++
+      if(round===1)return Promise.resolve(json(pending))
+      return Promise.resolve(json({...summary,totals:{total:2,bound:0,pending:1,needs_review:1,unbound:2,ready_to_confirm:1}}))
+    }
+    if(url==='/api/v1/games/g1/result-binding/retry')return Promise.resolve(json({state:'needs_review',candidates:[summary.items[0].candidates[0]],error_code:null}))
+    if(url==='/api/v1/result-bindings/retry?sport=football')return Promise.resolve(json({attempted:1,matched:1,pending:0}))
+    if(url.startsWith('/api/v1/games?'))return Promise.resolve(json({items:[game],next_cursor:null}))
+    if(url.includes('/sync-runs'))return Promise.resolve(json({items:[]}))
+    return Promise.resolve(json(null))
+  })
+  vi.stubGlobal('fetch',fetchMock)
+
+  const view=mount(SportsCenter,{global:{plugins:[router]}});await flushPromises()
+  const singleBtn=view.findAll('button.binding-retry-btn')[0]
+  expect(singleBtn.text()).toBe('立即匹配')
+  await singleBtn.trigger('click');await flushPromises()
+
+  const retryCall=fetchMock.mock.calls.find(([url])=>url==='/api/v1/games/g1/result-binding/retry')
+  expect(retryCall).toBeTruthy()
+  expect((retryCall![1] as RequestInit).method).toBe('POST')
+  expect(((retryCall![1] as RequestInit).headers as Record<string,string>)['X-CSRF-Token']).toBe('mock-csrf')
+  expect(view.text()).toContain('瑞士 对 苏格兰 已匹配到 1 个候选')
+
+  const batchBtn=view.findAll('button').find(item=>item.text()==='立即匹配全部')!
+  expect(batchBtn).toBeTruthy()
+  await batchBtn.trigger('click');await flushPromises()
+
+  const batchCall=fetchMock.mock.calls.find(([url])=>url==='/api/v1/result-bindings/retry?sport=football')
+  expect(batchCall).toBeTruthy()
+  expect((batchCall![1] as RequestInit).method).toBe('POST')
+  expect(((batchCall![1] as RequestInit).headers as Record<string,string>)['X-CSRF-Token']).toBe('mock-csrf')
+  expect(view.text()).toContain('已重查 1 场赛事：匹配成功 1 场，待匹配 0 场。')
+  view.unmount()
+})

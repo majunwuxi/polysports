@@ -86,3 +86,51 @@ def test_football_binding_summary_and_quick_confirm(pg):
         assert client.get('/api/v1/result-bindings/summary?sport=nba').json()['data']['totals']['total']==1
     finally:
         client.__exit__(None,None,None)
+
+
+def test_retry_binding_endpoints_unit(monkeypatch):
+    from backend import result_binding_api as api
+
+    game_a, game_b, game_c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    req = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(engine=object(), settings=object(), market_client=object())),
+        state=SimpleNamespace(request_id='req-retry'),
+    )
+
+    # 404 when missing
+    monkeypatch.setattr(api, 'retry_binding_now', lambda *args: None)
+    resp_404 = api.retry_binding(req, game_a)
+    assert resp_404.status_code == 404
+
+    # 200 when present
+    monkeypatch.setattr(
+        api,
+        'retry_binding_now',
+        lambda engine, settings, client, gid: {
+            'state': 'needs_review' if gid != game_c else 'pending',
+            'provider': 'espn_football',
+            'fixture_id': None,
+            'candidates': [{'id': '1'}] if gid != game_c else [],
+            'error_code': None if gid != game_c else 'no_matching_fixture',
+            'next_attempt_at': '2026-12-17T12:00:00+00:00',
+        },
+    )
+    resp_200 = api.retry_binding(req, game_a)
+    assert resp_200['data']['state'] == 'needs_review'
+
+    class FakeBatchSession:
+        def __init__(self, engine):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def scalars(self, stmt):
+            return [game_a, game_b, game_c]
+
+    monkeypatch.setattr(api, 'Session', FakeBatchSession)
+    batch_resp = api.retry_pending_bindings(req, sport='football', limit=20)
+    assert batch_resp['data'] == {'attempted': 3, 'matched': 2, 'pending': 1}

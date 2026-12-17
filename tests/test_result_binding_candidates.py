@@ -191,3 +191,109 @@ def test_mendoza_alias_never_matches_gimnasia_la_plata():
     assert match_fixture_candidates(
         'football', START, 'CA Rosario Central', 'CA Gimnasia y Esgrima de Mendoza', rows
     ) == []
+
+
+def test_retry_binding_now_runs_immediately_even_when_next_attempt_is_in_future(monkeypatch):
+    from datetime import timedelta
+    from backend import result_binding as module
+
+    future_attempt = START + timedelta(hours=2)
+    request = S(
+        id='mock-binding',
+        game_id='mock-game',
+        provider='api_football',
+        state='pending',
+        fixture_id=None,
+        candidates=[],
+        last_error_code='no_matching_fixture',
+        next_attempt_at=future_attempt,
+        updated_at=START,
+    )
+    game = S(id='mock-game', sport='football', starts_at=START, home_team_id='home', away_team_id='away')
+    teams = {'home': S(id='home', source_name='FK Crvena zvezda', name_zh=None, translation_status='missing'),
+             'away': S(id='away', source_name='Trabzonspor', name_zh=None, translation_status='missing')}
+
+    class Db:
+        def __init__(self, *args):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def begin(self):
+            return nullcontext()
+
+        def scalar(self, query):
+            return request
+
+        def get(self, model, ident):
+            return game if ident == 'mock-game' else teams[ident]
+
+        def scalars(self, query):
+            return []
+
+    monkeypatch.setattr(module, 'Session', Db)
+    monkeypatch.setattr(module, 'db_now', lambda db: START)
+    rows = [fixture('9001', 'Red Star Belgrade', 'Trabzonspor', sport='football')]
+    monkeypatch.setattr(module, 'find_fixture_candidates', lambda *args, **kwargs: rows)
+    settings = S(api_football_key=S(get_secret_value=lambda: 'mock-key'), balldontlie_key=None)
+
+    snapshot = module.retry_binding_now(None, settings, None, 'mock-game')
+    assert snapshot is not None
+    assert snapshot['state'] == 'needs_review'
+    assert snapshot['error_code'] is None
+    assert len(snapshot['candidates']) == 1
+    assert snapshot['candidates'][0]['id'] == '9001'
+
+
+def test_retry_binding_now_handles_missing_and_already_bound(monkeypatch):
+    from backend import result_binding as module
+
+    current_row = {'row': None}
+    upstream_called = {'count': 0}
+
+    class Db:
+        def __init__(self, *args):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def begin(self):
+            return nullcontext()
+
+        def scalar(self, query):
+            return current_row['row']
+
+    monkeypatch.setattr(module, 'Session', Db)
+    monkeypatch.setattr(module, 'db_now', lambda db: START)
+    monkeypatch.setattr(
+        module,
+        'find_fixture_candidates',
+        lambda *args, **kwargs: upstream_called.__setitem__('count', upstream_called['count'] + 1),
+    )
+    settings = S(api_football_key=S(get_secret_value=lambda: 'mock-key'), balldontlie_key=None)
+
+    assert module.retry_binding_now(None, settings, None, 'missing-game') is None
+
+    current_row['row'] = S(
+        id='b1',
+        game_id='bound-game',
+        provider='espn_football',
+        state='bound',
+        fixture_id='401915622',
+        candidates=[{'id': '401915622'}],
+        last_error_code=None,
+        next_attempt_at=START,
+    )
+    snapshot = module.retry_binding_now(None, settings, None, 'bound-game')
+    assert snapshot is not None
+    assert snapshot['state'] == 'bound'
+    assert snapshot['fixture_id'] == '401915622'
+    assert upstream_called['count'] == 0

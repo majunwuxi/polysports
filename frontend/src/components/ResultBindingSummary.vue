@@ -18,6 +18,8 @@ const emit = defineEmits<{
   refresh: []
   open: [item: any]
   confirm: [item: any, candidate: any]
+  retry: [item: any]
+  retryAll: []
 }>()
 </script>
 
@@ -25,7 +27,10 @@ const emit = defineEmits<{
   <section class="welcome-card binding-summary" aria-label="足球赛果绑定状态">
     <div class="binding-summary-head">
       <div><p class="eyebrow">RESULT BINDING</p><h2>足球赛果绑定状态</h2></div>
-      <button class="text-button" :disabled="loading" @click="emit('refresh')">刷新绑定状态</button>
+      <div class="binding-head-actions">
+        <button v-if="summary?.totals?.pending" type="button" class="text-button" :disabled="loading || !!busy" @click="emit('retryAll')">{{ busy === 'retry-all' ? '匹配中…' : '立即匹配全部' }}</button>
+        <button type="button" class="text-button" :disabled="loading || !!busy" @click="emit('refresh')">刷新绑定状态</button>
+      </div>
     </div>
     <p v-if="loading && !summary" role="status">正在加载赛果绑定状态…</p>
     <p v-else-if="error && !summary" role="alert" class="form-message">{{ error }}</p>
@@ -53,7 +58,10 @@ const emit = defineEmits<{
             <RouterLink :to="{path:'/sports/football',query:{game:item.game_id}}">{{ item.home }} 对 {{ item.away }}</RouterLink>
             <span>{{ item.league || '联赛未知' }} · {{ formatDateTime(item.starts_at) }} UTC+8</span>
           </div>
-          <p class="muted">{{ pendingReason(item.error_code) }} · 下次查询 {{ formatDateTime(item.next_attempt_at) }} UTC+8</p>
+          <div class="binding-row-foot">
+            <p class="muted">{{ pendingReason(item.error_code) }} · 下次查询 {{ formatDateTime(item.next_attempt_at) }} UTC+8</p>
+            <button type="button" class="text-button binding-retry-btn" :disabled="loading || !!busy" @click="emit('retry', item)">{{ busy === 'retry:' + item.game_id ? '匹配中…' : '立即匹配' }}</button>
+          </div>
         </article>
       </section>
       <p v-if="!summary.totals.total" class="muted">暂无需要绑定赛果的足球赛事。</p>
