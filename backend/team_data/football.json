@@ -3196,7 +3196,10 @@
     "name_zh": "林肯红魔",
     "country": "Gibraltar",
     "logo": "https://media.api-sports.io/football/teams/667.png",
-    "leagues": "UCL"
+    "leagues": "UCL",
+    "aliases": [
+      "Lincoln Red Imps"
+    ]
   },
   "684": {
     "name_en": "FC Differdange 03",
@@ -4667,7 +4670,8 @@
     "logo": "https://media.api-sports.io/football/teams/3327.png",
     "leagues": "UCL",
     "aliases": [
-      "KF Egnatia Rrogozhinë"
+      "KF Egnatia Rrogozhinë",
+      "Egnatia"
     ]
   },
   "3364": {
@@ -5207,7 +5211,9 @@
     "logo": "https://media.api-sports.io/football/teams/400.png",
     "leagues": "UECL",
     "aliases": [
-      "FC København"
+      "FC København",
+      "F.C. København",
+      "København"
     ]
   },
   "406": {
@@ -5217,7 +5223,8 @@
     "logo": "https://media.api-sports.io/football/teams/406.png",
     "leagues": "UECL",
     "aliases": [
-      "Aarhus GF"
+      "Aarhus GF",
+      "AGF"
     ]
   },
   "553": {
@@ -5328,7 +5335,8 @@
     "logo": "https://media.api-sports.io/football/teams/735.png",
     "leagues": "UECL",
     "aliases": [
-      "K. Sint-Truidense VV"
+      "K. Sint-Truidense VV",
+      "Sint-Truidense"
     ]
   },
   "853": {
@@ -5358,7 +5366,8 @@
     "logo": "https://media.api-sports.io/football/teams/1122.png",
     "leagues": "UECL",
     "aliases": [
-      "FK Jablonec"
+      "FK Jablonec",
+      "Jablonec"
     ]
   },
   "1124": {
@@ -5378,7 +5387,8 @@
     "logo": "https://media.api-sports.io/football/teams/3342.png",
     "leagues": "UECL",
     "aliases": [
-      "Inter Club d'Escaldes"
+      "Inter Club d'Escaldes",
+      "Inter D'Escaldes"
     ]
   },
   "3402": {
@@ -5408,7 +5418,8 @@
     "logo": "https://media.api-sports.io/football/teams/3502.png",
     "leagues": "UECL",
     "aliases": [
-      "SK Iberia 1999"
+      "SK Iberia 1999",
+      "Iberia 1999"
     ]
   },
   "3683": {

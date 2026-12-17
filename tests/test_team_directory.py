@@ -117,6 +117,10 @@ def test_football_directory_backfilled_teams_share_polymarket_aliases():
         'Valerenga':'Vålerenga Fotball', 'Sandefjord':'Sandefjord Fotball',
         'Tottenham Hotspur':'Tottenham Hotspur FC', 'Braga':'SC Braga',
         'Red Star Belgrade':'FK Crvena zvezda', 'Hajduk Split':'HNK Hajduk Split', 'KuPS Kuopio':'Kuopion PS',
+        'F.C. København':'FC København', 'Jablonec':'FK Jablonec', 'Iberia 1999':'SK Iberia 1999',
+        'Lincoln Red Imps':'Lincoln Red Imps FC', 'Egnatia':'KF Egnatia Rrogozhinë',
+        'AGF':'Aarhus GF', 'Sint-Truidense':'K. Sint-Truidense VV',
+        "Inter D'Escaldes":"Inter Club d'Escaldes",
     }
     for api_name,polymarket_name in pairs.items():
         assert football_name_variants(api_name)==football_name_variants(polymarket_name), api_name

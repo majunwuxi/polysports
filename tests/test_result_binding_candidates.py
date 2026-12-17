@@ -180,6 +180,12 @@ def test_worker_football_passes_verified_aliases(monkeypatch):
     ('FK Crvena zvezda', 'Trabzonspor', 'Red Star Belgrade', 'Trabzonspor'),
     ('FC Midtjylland', 'HNK Hajduk Split', 'FC Midtjylland', 'Hajduk Split'),
     ('FC Nordsjælland', 'Kuopion PS', 'FC Nordsjælland', 'KuPS Kuopio'),
+    ('Universitatea Craiova CS', 'FC København', 'Universitatea Craiova', 'F.C. København'),
+    ('FK Jablonec', 'SK Iberia 1999', 'Jablonec', 'Iberia 1999'),
+    ("Inter Club d'Escaldes", 'Aarhus GF', "Inter D'Escaldes", 'AGF'),
+    ('FC Lugano', 'K. Sint-Truidense VV', 'FC Lugano', 'Sint-Truidense'),
+    ('AS Monaco', 'Lincoln Red Imps FC', 'AS Monaco', 'Lincoln Red Imps'),
+    ('SC Braga', 'KF Egnatia Rrogozhinë', 'Braga', 'Egnatia'),
 ])
 def test_football_catalog_matches_reported_team_aliases(home, away, api_home, api_away):
     rows = [fixture('1', api_home, api_away)]
