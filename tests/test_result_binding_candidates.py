@@ -177,6 +177,9 @@ def test_worker_football_passes_verified_aliases(monkeypatch):
     ('Sandefjord Fotball', 'Vålerenga Fotball', 'Sandefjord', 'Valerenga IF'),
     ('Hull City AFC', 'Tottenham Hotspur FC', 'Hull City', 'Tottenham Hotspur'),
     ('Sport Lisboa e Benfica', 'SC Braga', 'Benfica', 'Braga'),
+    ('FK Crvena zvezda', 'Trabzonspor', 'Red Star Belgrade', 'Trabzonspor'),
+    ('FC Midtjylland', 'HNK Hajduk Split', 'FC Midtjylland', 'Hajduk Split'),
+    ('FC Nordsjælland', 'Kuopion PS', 'FC Nordsjælland', 'KuPS Kuopio'),
 ])
 def test_football_catalog_matches_reported_team_aliases(home, away, api_home, api_away):
     rows = [fixture('1', api_home, api_away)]

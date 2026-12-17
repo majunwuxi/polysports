@@ -3056,7 +3056,8 @@
     "logo": "https://media.api-sports.io/football/teams/598.png",
     "leagues": "UCL",
     "aliases": [
-      "FK Crvena zvezda"
+      "FK Crvena zvezda",
+      "Red Star Belgrade"
     ]
   },
   "575": {
@@ -3895,7 +3896,8 @@
     "leagues": "VEIK",
     "aliases": [
       "Kuopion Palloseura",
-      "Kuopion PS"
+      "Kuopion PS",
+      "KuPS Kuopio"
     ]
   },
   "1166": {
@@ -5265,7 +5267,8 @@
     "logo": "https://media.api-sports.io/football/teams/608.png",
     "leagues": "UECL",
     "aliases": [
-      "HNK Hajduk Split"
+      "HNK Hajduk Split",
+      "Hajduk Split"
     ]
   },
   "617": {
