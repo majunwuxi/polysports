@@ -396,7 +396,6 @@ onActivated(() => {
       <AppTopbar breadcrumb="工作台 / 系统管理" :username="session.username" @sign-out="signOut" />
       <div class="page-heading sys-heading">
         <div>
-          <p class="eyebrow">SCHEDULE &amp; STATUS</p>
           <h1>同步与任务</h1>
           <p class="muted">同步时间使用 UTC；任务时间显示为 UTC+8。</p>
         </div>

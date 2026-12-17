@@ -25,6 +25,14 @@ function setup(summaryResponse:()=>Promise<Response>=()=>Promise.resolve(json(su
   return {view:mount(SportsCenter,{global:{plugins:[router]}}),fetchMock}
 }
 
+it('比赛排在绑定详情前，筛选区保留待确认数量和锚点',async()=>{
+  const {view}=setup()
+  await flushPromises()
+  expect(view.get('.game-tools a[href="#binding-summary"]').text()).toContain('1 待确认')
+  expect(view.findAll('.game-card, #binding-summary').map(el=>el.element.id)).toEqual(['','binding-summary'])
+  view.unmount()
+})
+
 it('足球赛事中心用球队链接展示未绑定，单候选点击直接绑定',async()=>{
   const {view,fetchMock}=setup();await flushPromises()
   expect(view.get('[aria-label="足球赛果绑定状态"]').exists()).toBe(true)

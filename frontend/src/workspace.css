@@ -1,0 +1,146 @@
+/* 公共色板与数字排版 */
+:root {
+  --pine: #0c332d;
+  --action: #086649;
+  --line: #dce6e2;
+  --secondary: #546b64;
+  --lift: 0 2px 4px #10352d06, 0 6px 20px #10352d04;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: #f2f6f5;
+  color: #142e29;
+}
+select, textarea { font: inherit; color: inherit }
+:where(input,select,textarea,button,a):focus-visible { outline: 3px solid #45b692; outline-offset: 2px }
+.brand, .intro-copy h1, .combo-hero-copy h1, .hero-stat strong { font-family: inherit }
+.brand { font-size: 21px; letter-spacing: -.6px }
+.brand .brand-mark {
+  background: #adf2bf;
+  color: #0c392d;
+  font: italic 900 23px/1 "Segoe UI",sans-serif;
+  border-radius: 10px 10px 10px 2px;
+}
+.login-intro { background: url('./pitch.svg') right -160px bottom -50px / 720px auto no-repeat, linear-gradient(145deg,#092a26,#14644c) }
+.login-intro::after { display: none }
+.login-card .security-note,.muted,.workspace .scope-note { color: var(--secondary) }
+.login-card .primary,.workspace .primary:not(:disabled) { background-color: var(--action) }
+.primary:hover:not(:disabled) { filter: brightness(1.09) }
+button:disabled { cursor: not-allowed }
+.workspace-top .breadcrumb { color: var(--secondary) }
+.workspace-top .topbar-assets { color: #215947; background: #fff; border-color: var(--line); border-radius: 9px; padding: 8px 12px }
+.workspace-top .topbar-assets strong { color: var(--action); font-size: 14px }
+
+/* 主导航 */
+.app-layout { grid-template-columns: 214px minmax(0,1fr) }
+#primary-nav,.mobile-header { color: white; background: var(--pine); border: none }
+#primary-nav { padding: 26px 15px 18px }
+#primary-nav .sidebar-nav { gap: 22px; margin-top: 32px }
+#primary-nav :is(.nav-label,.nav-group-label) { color: #9dbcb3; font-size: 12px }
+#primary-nav nav a { color: #deeee9; padding: 12px; font-size: 14px }
+#primary-nav nav a:hover { background: #ffffff13 }
+#primary-nav nav a.router-link-active { background: #b6f1cf; color: #0b3c2f !important }
+#primary-nav .nav-link-main { gap: 12px }
+#primary-nav .nav-icon { width: 18px; height: 18px; opacity: 1 }
+#primary-nav .sidebar-bottom { border-color: #ffffff26 }
+@media (min-width:761px) {
+  #primary-nav { position: sticky; top: 0; height: 100dvh; overflow: auto }
+  .app-layout .workspace { padding: 18px clamp(22px,3vw,48px) 48px; margin-inline: auto }
+}
+.workspace { min-width: 0 }
+.workspace-top { padding-bottom: 16px; border-color: var(--line) }
+.workspace .page-heading,.workspace .history-heading { margin: 26px 0 20px; align-items: center }
+.workspace .page-heading h1,.workspace.wallet-workspace > h1 {
+  font-size: clamp(23px,2.2vw,30px); letter-spacing: -.025em; line-height: 1.3; color: var(--pine)
+}
+.workspace .page-heading h1 { margin: 0 }
+.workspace .page-heading p.muted { margin: 7px 0 0; font-size: 14px; max-width: 78ch }
+.workspace > .form-message:empty { min-height: 0; margin: 0 }
+.workspace :is(.welcome-card,.wallet-card,.overview-card,.game-card:not(.has-matched-order)) { box-shadow: var(--lift) }
+.workspace .welcome-card:where(:not(.quick-combo-game)) { padding: clamp(16px,1.6vw,24px) }
+.workspace .text-button:not(:disabled):hover { text-decoration: underline; text-underline-offset: 4px }
+.workspace .combo-hero,.workspace.dashboard .dashboard-header { border-radius: 16px; box-shadow: var(--lift); margin-top: 22px }
+.workspace.dashboard .dashboard-header,.workspace .combo-hero:not(.is-closing) {
+  background: url('./pitch.svg') right 8% center / auto 140% no-repeat,linear-gradient(108deg,#0c392f 24%,#17674e 100%);
+}
+.workspace.dashboard .dashboard-header { flex-wrap: wrap; padding: 24px 28px; margin-bottom: 14px }
+.workspace.dashboard .dashboard-header h1 { font-size: 28px }
+.desk-totals { display: flex; width: 100%; margin: 12px 0 0 }
+.desk-totals div { width: min(33.33%,165px); padding-left: 24px; border-left: 1px solid #ffffff3b }
+.desk-totals div:first-child { padding-left: 0; border: 0 }
+.desk-totals dt { color: #c5e8dc; font-size: 13px }
+.desk-totals dd { margin: 3px 0 0; font-size: 29px; font-weight: 650 }
+.desk-totals .attention { color: #ffdc98 }
+.workspace.dashboard .dashboard-shortcuts { gap: 14px }
+.workspace.dashboard .dashboard-shortcuts a { padding: 16px; gap: 10px; box-shadow: var(--lift); border-radius: 12px }
+.dashboard-shortcuts svg { color: var(--action) }
+.dashboard-shortcuts a span { margin-left: auto }
+.workspace .overview-card-header { padding: 19px 20px }
+.workspace .schedule-time strong { font-size: 18px }
+.workspace .overview-row { padding: 14px 20px }
+.workspace .overview-row-content strong { font-size: 15px }
+
+/* 赛事与盘口 */
+.game-tools { padding: 12px 16px; background: white; border: 1px solid var(--line); border-radius: 12px; font-size: 14px; gap: 10px }
+.game-tools a { color: var(--action); font-weight: 650; text-decoration: none; padding: 8px 10px; border-radius: 7px; background: #e5f5ed }
+.game-tools .binding-link { margin-left: auto; background: transparent }
+.binding-link strong { color: #994813 }
+.game-tools + .muted { font-size: 13px }
+.workspace .binding-summary { margin-top: 24px; scroll-margin-top: 20px }
+.workspace .games-list { grid-template-columns: repeat(auto-fill,minmax(min(100%,335px),1fr)) }
+.games-list .day-divider { font-size: 15px; color: var(--pine); margin: 18px 0 0 }
+.games-list .game-card { padding: 16px; display: flex; flex-direction: column }
+.game-card .game-meta { font-size: 13px; line-height: 1.65; color: var(--secondary) }
+.matchup { align-items: start; gap: 8px }
+.matchup::before { content: "VS"; order: 1; margin-top: 15px; font-size: 13px; font-weight: 800; color: #658079 }
+.matchup .team:last-child { order: 2 }
+.matchup .team { min-width: 0; overflow-wrap: anywhere; gap: 10px }
+.team .logo-placeholder { border-radius: 50%; width: 48px; color: #175f49; background: #dff3e9; font-size: 21px; font-weight: 750 }
+.team:last-child .logo-placeholder { color: #38577d; background: #e7eef8 }
+.game-card .game-actions { margin-top: auto; border-top: 1px solid var(--line); padding-top: 12px; gap: 8px; font-size: 13px }
+.game-actions .text-button { padding: 7px 4px }
+.game-actions button:first-child { color: white; background: var(--action); border-radius: 7px; padding: 9px 12px }
+.workspace .quick-combo-filters { gap: 10px }
+.quick-combo-filters .muted { margin: 0 }
+.workspace .quick-combo-game-head { padding-bottom: 14px }
+.quick-combo-outcomes .quick-combo-outcome { min-height: 40px; justify-content: space-between; gap: 14px; border-radius: 8px }
+.quick-combo-outcomes .quick-combo-outcome:not(.is-selected,.is-filled,:hover) { background: #eff7f3; border-color: #d4e7de; color: #144d3b }
+.page-heading details { font-size: 13px; margin-top: 8px; line-height: 1.7; max-width: 78ch }
+.page-heading summary { color: var(--action); cursor: pointer }
+.game-actions > a:last-child { margin-left: auto }
+.workspace .game-actions:has(> :nth-child(4)) { display: grid; grid-template-columns: auto 1fr; text-align: center }
+.game-actions:has(> :nth-child(4)) > a:last-child { margin: 0 }
+.workspace.order-history .order-columns > .welcome-card { background: white; border-color: var(--line) }
+.order-columns > .welcome-card > h2,.calendar-header h2 { color: var(--pine); font-size: 19px }
+.calendar-card .calendar-summary { display: flex; gap: 14px 28px; flex-wrap: wrap; background: #edf6f1; padding: 15px; border-radius: 10px; margin: 14px 0; align-items: center }
+.calendar-summary strong { display: block; font-size: 20px; color: var(--pine); overflow-wrap: anywhere }
+.calendar-summary span { min-width: 0 }
+@media (max-width:760px) {
+  .mobile-header { padding: 12px 16px }
+  .mobile-header .menu-button { color: #cbf6dd; padding: 8px }
+  #primary-nav { padding: 8px 14px 18px }
+  #primary-nav .sidebar-nav { gap: 10px; margin-top: 0 }
+  #primary-nav .nav-group { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  #primary-nav :is(.nav-label,.nav-group-label) { grid-column: 1/-1 }
+  .app-layout .workspace { padding: 12px 14px 32px }
+  .workspace-top { padding-bottom: 10px }
+  .workspace-top .breadcrumb { display: none }
+  .workspace-top .account { width: 100%; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere }
+  .workspace-top .topbar-assets { padding: 6px 8px; margin-right: auto; max-width: 100%; flex-wrap: wrap }
+  .workspace .page-heading,.workspace .history-heading { margin: 18px 0 14px }
+  .workspace .page-heading p.muted { font-size: 13px }
+  .workspace.dashboard .dashboard-header,.workspace .combo-hero { padding: 17px; margin: 14px 0 10px }
+  .workspace.dashboard .dashboard-header h1 { font-size: 22px }
+  .desk-totals div { padding-left: 12px }
+  .desk-totals dt { font-size: 12px }
+  .desk-totals dd { font-size: 23px }
+  .workspace.dashboard .dashboard-shortcuts { gap: 6px; margin-bottom: 12px }
+  .workspace.dashboard .dashboard-shortcuts a { padding: 12px 2px; font-size: 13px; justify-content: center; gap: 5px }
+  .dashboard-shortcuts a span { display: none }
+  .dashboard-shortcuts svg { width: 17px }
+  .game-tools { padding: 10px; gap: 6px; font-size: 13px }
+  .game-tools label { width: 100%; order: 1 }
+  .game-tools select { max-width: 100%; order: 2; width: 100% }
+  .game-tools .binding-link { padding-inline: 2px }
+  .calendar-card .calendar-summary { gap: 12px; font-size: 12px; padding: 10px }
+  .calendar-summary strong { font-size: 16px }
+}

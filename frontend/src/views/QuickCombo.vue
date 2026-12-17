@@ -456,7 +456,6 @@ onDeactivated(() => {
       <AppTopbar breadcrumb="工作台 / 快速组合" :username="session.username" @sign-out="signOut" />
       <div class="page-heading">
         <div>
-          <p class="eyebrow">QUICK COMBO · UTC+8</p>
           <h1>快速组合下单</h1>
           <p class="muted">按比赛项目与北京时间段筛选可组合场次，价格每 60 秒自动刷新；点击选项即可加入底部组合单。</p>
         </div>

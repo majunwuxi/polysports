@@ -141,7 +141,7 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
   color: #f6faf6;
   background: radial-gradient(ellipse at 94% 110%, #538171 0, transparent 48%), linear-gradient(115deg, #183c36, #2c5950);
 }
-.history-heading h1 { margin: 0; font-family: "Songti SC", SimSun, serif; font-size: clamp(27px, 3vw, 40px); letter-spacing: .05em; }
+.history-heading h1 { margin: 0; font-family: inherit; font-size: clamp(23px, 2.2vw, 30px); letter-spacing: -.025em; }
 .history-heading p { margin: 10px 0 0; color: #deebe5; font-size: 14px; line-height: 1.65; }
 .history-page .welcome-card { margin: 0 0 16px; padding: clamp(16px, 2vw, 28px); border-radius: 16px; }
 .history-page h2 { margin: 0 0 18px; font-size: 18px; }

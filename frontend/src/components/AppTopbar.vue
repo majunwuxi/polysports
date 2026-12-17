@@ -29,6 +29,7 @@ const assetTooltip = computed(() => {
     <span class="breadcrumb">{{ breadcrumb }}</span>
     <div class="account">
       <RouterLink to="/wallets" class="topbar-assets" :title="assetTooltip">
+        <span class="sr-only">钱包状态</span>
         <span class="topbar-assets-item">余额 <strong>{{ formatSummaryMoney(walletSummary.balance) }}</strong></span>
         <span class="topbar-assets-sep" aria-hidden="true">·</span>
         <span class="topbar-assets-item">总资产 <strong>{{ formatSummaryMoney(walletSummary.totalAssets) }}</strong> <small>pUSD</small></span>

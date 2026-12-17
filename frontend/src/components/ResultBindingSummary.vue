@@ -26,7 +26,7 @@ const emit = defineEmits<{
 <template>
   <section class="welcome-card binding-summary" aria-label="足球赛果绑定状态">
     <div class="binding-summary-head">
-      <div><p class="eyebrow">RESULT BINDING</p><h2>足球赛果绑定状态</h2></div>
+      <div><h2>足球赛果绑定状态</h2></div>
       <div class="binding-head-actions">
         <button v-if="summary?.totals?.pending" type="button" class="text-button" :disabled="loading || !!busy" @click="emit('retryAll')">{{ busy === 'retry-all' ? '匹配中…' : '立即匹配全部' }}</button>
         <button type="button" class="text-button" :disabled="loading || !!busy" @click="emit('refresh')">刷新绑定状态</button>

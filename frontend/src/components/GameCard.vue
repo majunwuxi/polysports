@@ -24,7 +24,10 @@ const googleSearchUrl = (game: Game) => {
     <div class="matchup">
       <div v-for="team in [game.home_team, game.away_team]" :key="team.id" class="team">
         <img v-if="team.logo_url" :src="team.logo_url" alt="" @error="team.logo_url = null">
-        <span v-else class="logo-placeholder">队徽待补充</span>
+        <span v-else class="logo-placeholder" title="队徽待补充">
+          <span aria-hidden="true">{{ Array.from(name(team) || '?')[0] }}</span>
+          <span class="sr-only">队徽待补充</span>
+        </span>
         <strong>{{ name(team) }}</strong>
         <small v-if="sport === 'nba' && team.name_zh">{{ team.source_name }}</small>
       </div>

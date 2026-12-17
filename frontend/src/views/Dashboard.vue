@@ -89,9 +89,23 @@ onMounted(load)
         <button type="button" class="dashboard-refresh" :disabled="loading" @click="load">
           <span aria-hidden="true">↻</span> {{loading ? '刷新中…' : '刷新'}}
         </button>
+        <dl v-if="groups.length" class="desk-totals">
+          <div v-for="(group,i) in groups" :key="group.title">
+            <dt>{{ ['关注待赛','待确认映射','结果未知'][i] }}</dt>
+            <dd :class="{attention: i > 0 && Number.parseInt(group.count) > 0}">{{ group.count || '—' }}</dd>
+          </div>
+        </dl>
       </header>
       <nav class="dashboard-shortcuts" aria-label="赛事与交易入口">
         <RouterLink v-for="shortcut in shortcuts" :key="shortcut.to" :to="shortcut.to">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <template v-if="shortcut.to==='/orders'"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h5"/></template>
+            <template v-else>
+              <circle cx="12" cy="12" r="9"/>
+              <path v-if="shortcut.to.endsWith('nba')" d="M3 12h18M12 3v18M6 5q8 7 0 14M18 5q-8 7 0 14" />
+              <path v-else d="M12 8l4 3-1.5 5h-5l-1.5-5zM12 8V3M4 9l4 2m8 0 4-2M9.5 16l-3 3m8-3 3 3"/>
+            </template>
+          </svg>
           {{shortcut.label}} <span aria-hidden="true">↗</span>
         </RouterLink>
       </nav>

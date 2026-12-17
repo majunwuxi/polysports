@@ -113,9 +113,9 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
       <AppTopbar breadcrumb="工作台 / 每日盈亏" :username="session.username" @sign-out="signOut" />
       <div class="page-heading">
         <div>
-          <p class="eyebrow">DAILY P&L</p>
+          <span class="sr-only">DAILY P&L</span>
           <h1>每日盈亏日历</h1>
-          <p class="muted">归日按下单时间，北京时间 12:00 至次日 11:59 记为同一天。投入含未结算；盈亏只计入已结算且金额可严格核实的投注，已结算但盘口口径无法按比分推断的标为「盈亏待核实」，仅核算可确认的返奖与盈亏。已确认的买入成本计入投入。金额单位 pUSD。</p>
+          <details class="muted"><summary>统计口径 · 北京时间 12:00 切日 · pUSD</summary>归日按下单时间，北京时间 12:00 至次日 11:59 记为同一天。投入含未结算；盈亏只计入已结算且金额可严格核实的投注，已结算但盘口口径无法按比分推断的标为「盈亏待核实」，仅核算可确认的返奖与盈亏。已确认的买入成本计入投入。金额单位 pUSD。</details>
         </div>
       </div>
       <p role="status" class="form-message">{{message}}</p>
@@ -127,9 +127,11 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
           <button class="text-button" :disabled="loading" @click="shift(1)">下个月</button>
         </header>
         <p v-if="summary" class="calendar-summary">
-          本月投入 {{money(summary.invested)}} · 返奖 {{money(summary.returned)}} · 已结算盈亏 {{amount(summary.pnl)}} pUSD
-          <span v-if="summary.unpriced_count"> · 盈亏待核实 {{summary.unpriced_count}} 笔</span>
-          <span v-if="summary.pending_count"> · 待结算 {{summary.pending_count}} 笔</span>
+          <span>本月投入 <strong>{{money(summary.invested)}}</strong></span>
+          <span>返奖 <strong>{{money(summary.returned)}}</strong></span>
+          <span>已结算盈亏 <strong>{{amount(summary.pnl)}} pUSD</strong></span>
+          <span v-if="summary.unpriced_count">盈亏待核实 {{summary.unpriced_count}} 笔</span>
+          <span v-if="summary.pending_count">待结算 {{summary.pending_count}} 笔</span>
         </p>
         <p v-if="scope" class="scope-note">{{scope}}</p>
         <p v-if="loading && !days.length">正在加载盈亏日历…</p>
