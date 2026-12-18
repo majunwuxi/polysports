@@ -226,3 +226,61 @@ def test_shared_suffix_teams_do_not_invert_away_team_resolution(home, away, ques
         sport='football', question=f'Will {suffix} win on 2026-05-01?', outcome_label='Yes',
         home=home, away=away, home_score=1, away_score=2, provider_status='FT',
     ) is None
+
+
+def test_spread_from_polymarket_question_handicap_and_team_outcome():
+    # 截图实测 1：莱切 1:5 国际米兰，Spread: FC Internazionale Milano (-1.5)
+    inter_spread = dict(
+        sport='football',
+        question='Spread: FC Internazionale Milano (-1.5)',
+        home='US Lecce',
+        away='FC Internazionale Milano',
+        home_score=1,
+        away_score=5,
+        provider_status='FT',
+    )
+    won, basis = judge_score_detail(**inter_spread, outcome_label='FC Internazionale Milano')
+    assert won is True and '-1.5' in basis and '覆盖' in basis
+    assert judge_score(**inter_spread, outcome_label='US Lecce') is False
+    # 若客队仅赢 1 球（1:2），主队受让 +1.5 覆盖盘口获胜
+    assert judge_score(**(inter_spread | dict(away_score=2)), outcome_label='US Lecce') is True
+
+    # 截图实测 2：拜仁 2:0 不莱梅，Spread: FC Bayern München (-1.5)
+    bayern_spread = dict(
+        sport='football',
+        question='Spread: FC Bayern München (-1.5)',
+        home='FC Bayern München',
+        away='SV Werder Bremen',
+        home_score=2,
+        away_score=0,
+        provider_status='FT',
+    )
+    won, basis = judge_score_detail(**bayern_spread, outcome_label='FC Bayern München')
+    assert won is True and '-1.5' in basis and '覆盖' in basis
+    assert judge_score(**bayern_spread, outcome_label='SV Werder Bremen') is False
+
+    # 走盘（让 2 球赢 2 球）与非 FT 终态不得推断
+    push, basis = judge_score_detail(**(bayern_spread | dict(question='Spread: FC Bayern München (-2)')), outcome_label='FC Bayern München')
+    assert push is None and '走盘' in basis
+    assert judge_score(**(bayern_spread | dict(provider_status='AET')), outcome_label='FC Bayern München') is None
+
+    # NBA 同样支持 Spread: Warriors (-1.5) + 队名选项
+    nba_spread = dict(
+        sport='nba',
+        question='Spread: Warriors (-1.5)',
+        home='Golden State Warriors',
+        away='Indiana Pacers',
+        home_score=110,
+        away_score=108,
+        provider_status='final',
+    )
+    assert judge_score(**nba_spread, outcome_label='Warriors') is True
+    assert judge_score(**nba_spread, outcome_label='Pacers') is False
+
+    # Yes/No、矛盾让分数与共享后缀歧义队名仍拒绝猜测
+    assert judge_score(**bayern_spread, outcome_label='Yes') is None
+    assert judge_score(**bayern_spread, outcome_label='FC Bayern München -2.5') is None
+    assert judge_score(
+        sport='football', question='Spread: Milan (-1.5)', outcome_label='Inter Milan',
+        home='AC Milan', away='Inter Milan', home_score=1, away_score=3, provider_status='FT',
+    ) is None

@@ -34,6 +34,10 @@ _TOTAL_KEYWORD = re.compile(r'\bo\s*/?\s*u\b|\bover\b|\bunder\b|\btotals?\b')
 _SPREAD_KEYWORD = re.compile(r'\b(?:spread|handicap)\b')
 _SIDE_LABEL = re.compile(r'^(over|under|o|u)(?:\s+(\d{1,4}(?:\.\d{1,2})?))?$')
 _SPREAD_LABEL = re.compile(r'^(.*?)\s*([+-]\d{1,3}(?:\.\d{1,2})?)$')
+_SPREAD_QUESTION = re.compile(
+    r'^(?:spread|handicap)\s*[:：-]\s*(.+?)\s*(?:\(\s*([+-]\d{1,3}(?:\.\d{1,2})?)\s*\)|([+-]\d{1,3}(?:\.\d{1,2})?))$'
+)
+_SPREAD_LABEL_NOISE = re.compile(r'\b(?:yes|no|over|under|win|draw|goals?|points?)\b')
 # 无队名的纯盘口题目允许的普通词；出现任何其他词（球员、其他球队等）即拒绝推断。
 _GENERIC_WORDS = frozenset(
     {
@@ -202,23 +206,53 @@ def _judge_totals(*, q, label, question, h, a, home_score, away_score):
     )
 
 
-def _judge_spread(*, label, question, h, a, home_score, away_score):
-    """仅在选项自身写明「球队 + 让分数」时推断；Yes/No 等口径不明的不猜。"""
-    if not _game_scope_ok(question, h, a):
-        return None
-    matched = _SPREAD_LABEL.fullmatch(label)
+def _parse_spread_question(q, h, a):
+    """解析 "Spread: Team (-1.5)" 类题目中的让分方与让分数；不明确则返回 None。"""
+    matched = _SPREAD_QUESTION.fullmatch(q)
     if not matched:
         return None
-    team = _team_in(normal(matched.group(1)), h, a)
-    handicap = _number(matched.group(2), allow_negative=True)
-    if team is None or handicap is None:
+    q_team = _team_in(normal(matched.group(1)), h, a)
+    q_handicap = _number(matched.group(2) or matched.group(3), allow_negative=True)
+    if q_team is None or q_handicap is None:
+        return None
+    return q_team, q_handicap
+
+
+def _judge_spread(*, q, label, outcome_label, question, h, a, home_score, away_score):
+    """支持「选项写明让分数」及 Polymarket「Spread: 球队 (±让分数) + 队名选项」两类让分盘口。"""
+    q_spec = _parse_spread_question(q, h, a)
+    if q_spec is None and not _game_scope_ok(question, h, a):
+        return None
+    matched = _SPREAD_LABEL.fullmatch(label)
+    if matched:
+        team = _team_in(normal(matched.group(1)), h, a)
+        handicap = _number(matched.group(2), allow_negative=True)
+        if team is None or handicap is None:
+            return None
+        if q_spec is not None:
+            q_team, q_handicap = q_spec
+            expected_handicap = q_handicap if team == q_team else -q_handicap
+            if handicap != expected_handicap:
+                return None
+        team_display = matched.group(1).strip()
+    elif q_spec is not None:
+        norm_label = normal(outcome_label)
+        if _SPREAD_LABEL_NOISE.search(norm_label):
+            return None
+        team = _team_in(norm_label, h, a)
+        if team is None:
+            return None
+        q_team, q_handicap = q_spec
+        handicap = q_handicap if team == q_team else -q_handicap
+        team_display = outcome_label.strip()
+    else:
         return None
     own, other = (home_score, away_score) if team == 'home' else (away_score, home_score)
     adjusted = Decimal(own - other) + handicap
     if adjusted == 0:
         return (None, f'让分 {handicap:+} 后正好打平，走盘规则无法自动判定')
     won = adjusted > 0
-    return (won, f'{matched.group(1).strip()} {own}:{other} 让分 {handicap:+} 后 {"覆盖" if won else "未覆盖"}盘口')
+    return (won, f'{team_display} {own}:{other} 让分 {handicap:+} 后 {"覆盖" if won else "未覆盖"}盘口')
 
 
 def judge_score_detail(*, sport, question, outcome_label, home, away, home_score, away_score, provider_status):
@@ -282,7 +316,16 @@ def judge_score_detail(*, sport, question, outcome_label, home, away, home_score
         if totals is not None:
             return totals
     if spread_keyword:
-        spread = _judge_spread(label=label, question=question, h=h, a=a, home_score=home_score, away_score=away_score)
+        spread = _judge_spread(
+            q=q,
+            label=label,
+            outcome_label=outcome_label,
+            question=question,
+            h=h,
+            a=a,
+            home_score=home_score,
+            away_score=away_score,
+        )
         if spread is not None:
             return spread
         return (None, '让分/让球盘口口径未明确写在选项中，需人工核实或等待市场终态')
