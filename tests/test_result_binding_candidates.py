@@ -186,6 +186,8 @@ def test_worker_football_passes_verified_aliases(monkeypatch):
     ('FC Lugano', 'K. Sint-Truidense VV', 'FC Lugano', 'Sint-Truidense'),
     ('AS Monaco', 'Lincoln Red Imps FC', 'AS Monaco', 'Lincoln Red Imps'),
     ('SC Braga', 'KF Egnatia Rrogozhinë', 'Braga', 'Egnatia'),
+    ('FC Bayern München', 'SV Werder Bremen', 'Bayern Munich', 'Werder Bremen'),
+    ('US Lecce', 'FC Internazionale Milano', 'Lecce', 'Inter Milan'),
 ])
 def test_football_catalog_matches_reported_team_aliases(home, away, api_home, api_away):
     rows = [fixture('1', api_home, api_away)]

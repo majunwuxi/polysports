@@ -1102,7 +1102,8 @@
     "logo": "https://media.api-sports.io/football/teams/157.png",
     "leagues": "UCL,BUND",
     "aliases": [
-      "FC Bayern München"
+      "FC Bayern München",
+      "Bayern Munich"
     ]
   },
   "158": {
@@ -2705,7 +2706,9 @@
     "logo": "https://media.api-sports.io/football/teams/505.png",
     "leagues": "UCL,SERIEA",
     "aliases": [
-      "FC Internazionale Milano"
+      "FC Internazionale Milano",
+      "Inter Milan",
+      "Internazionale"
     ]
   },
   "511": {

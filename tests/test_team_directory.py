@@ -121,6 +121,8 @@ def test_football_directory_backfilled_teams_share_polymarket_aliases():
         'Lincoln Red Imps':'Lincoln Red Imps FC', 'Egnatia':'KF Egnatia Rrogozhinë',
         'AGF':'Aarhus GF', 'Sint-Truidense':'K. Sint-Truidense VV',
         "Inter D'Escaldes":"Inter Club d'Escaldes",
+        'Bayern Munich':'FC Bayern München', 'Inter Milan':'FC Internazionale Milano',
+        'Internazionale':'FC Internazionale Milano',
     }
     for api_name,polymarket_name in pairs.items():
         assert football_name_variants(api_name)==football_name_variants(polymarket_name), api_name
