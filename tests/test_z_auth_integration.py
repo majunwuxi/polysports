@@ -263,7 +263,7 @@ def test_scheduler_watch_due_concurrency_expiry_and_finish(pg):
         assert watch_game(db,game_id).id==watch_id
     with pg.connect() as conn:
         due,start=conn.execute(text('SELECT j.due_at,g.starts_at FROM jobs j JOIN watched_games w ON w.id=j.watched_game_id JOIN games g ON g.id=w.game_id')).one()
-        assert due-start==timedelta(minutes=120)
+        assert due-start==timedelta(minutes=115)
     assert claim_next(pg,'mock-worker') is None
     with pg.begin() as conn: conn.execute(text("UPDATE jobs SET due_at=clock_timestamp()-interval '1 second'"))
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -303,13 +303,13 @@ def test_scheduler_nba_retry_and_first_due(pg):
     with Session(pg) as db, db.begin(): watch_game(db,game_id)
     with pg.connect() as conn:
         due,start=conn.execute(text('SELECT j.due_at,g.starts_at FROM jobs j JOIN watched_games w ON w.id=j.watched_game_id JOIN games g ON g.id=w.game_id')).one()
-        assert due-start==timedelta(minutes=159)
+        assert due-start==timedelta(minutes=150)
     with pg.begin() as conn: conn.execute(text("UPDATE jobs SET due_at=clock_timestamp()-interval '1 second'"))
     job_id,token=claim_next(pg,'mock-worker')
     assert apply_work(pg,job_id,token,error='http_429')
     with pg.connect() as conn:
         state,due,now=conn.execute(text('SELECT w.state,j.due_at,clock_timestamp() FROM jobs j JOIN watched_games w ON j.watched_game_id=w.id')).one()
-        assert state=='active' and due>now+timedelta(minutes=2,seconds=55)
+        assert state=='active' and due>now+timedelta(seconds=55)
         assert conn.execute(text('SELECT error_code FROM job_runs')).scalar_one()=='http_429'
 
 
@@ -328,7 +328,7 @@ def test_scheduler_reschedules_unchecked_event_and_api_revision(pg):
     with Session(pg) as db, db.begin(): upsert_game(db,football_game(row),None)
     with pg.connect() as conn:
         state,due,start=conn.execute(text('SELECT j.status,j.due_at,g.starts_at FROM jobs j JOIN watched_games w ON j.watched_game_id=w.id JOIN games g ON w.game_id=g.id WHERE w.id=:id'),{'id':watch_id}).one()
-        assert state=='pending' and due-start==timedelta(minutes=120)
+        assert state=='pending' and due-start==timedelta(minutes=115)
     from backend.worker import apply_work
     assert not apply_work(pg,job_id,token,football_game(row))
     with TestClient(create_app(),base_url=ORIGIN) as client:

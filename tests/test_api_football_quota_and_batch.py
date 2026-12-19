@@ -381,7 +381,7 @@ def test_worker_apply_work_defers_quota_without_killing_job(monkeypatch):
     # Rate limit and binding_required also keep job pending without incrementing failure_count.
     for code, check_due in (
         ('provider_error_rate_limit', lambda due: due >= now + timedelta(seconds=65)),
-        ('binding_required', lambda due: due == now + timedelta(minutes=10)),
+        ('binding_required', lambda due: due == now + timedelta(minutes=3)),
     ):
         attempt.result = 'running'
         job.status = 'leased'

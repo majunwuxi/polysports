@@ -16,11 +16,11 @@ def db_now(db: Session) -> datetime:
 
 
 def interval(sport: str) -> timedelta:
-    return timedelta(minutes=10 if sport == 'football' else 3)
+    return timedelta(minutes=3 if sport == 'football' else 1)
 
 
 def first_delay(sport: str) -> timedelta:
-    return timedelta(minutes=120 if sport == 'football' else 159)
+    return timedelta(minutes=115 if sport == 'football' else 150)
 
 
 def watch_game(db: Session, game_id: uuid.UUID) -> WatchedGame | None:
