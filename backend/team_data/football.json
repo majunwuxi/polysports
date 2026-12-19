@@ -1161,7 +1161,9 @@
     "logo": "https://media.api-sports.io/football/teams/164.png",
     "leagues": "BUND",
     "aliases": [
-      "1. FSV Mainz 05"
+      "1. FSV Mainz 05",
+      "Mainz",
+      "Mainz 05"
     ]
   },
   "165": {
@@ -1248,7 +1250,11 @@
     "name_zh": "汉堡",
     "country": "Germany",
     "logo": "https://media.api-sports.io/football/teams/175.png",
-    "leagues": "BUND2"
+    "leagues": "BUND2",
+    "aliases": [
+      "Hamburg SV",
+      "Hamburg"
+    ]
   },
   "176": {
     "name_en": "VfL Bochum",
@@ -1331,7 +1337,11 @@
     "name_zh": "科隆",
     "country": "Germany",
     "logo": "https://media.api-sports.io/football/teams/192.png",
-    "leagues": "BUND2"
+    "leagues": "BUND2",
+    "aliases": [
+      "FC Cologne",
+      "Cologne"
+    ]
   },
   "193": {
     "name_en": "PEC Zwolle",
