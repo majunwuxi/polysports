@@ -30,6 +30,12 @@ COMPETITION_TO_ESPN_SLUG = {
     '102763': 'uefa.europa.conf',
     '104937': 'afc.champions',
     '102232': 'fifa.world',
+    '102544': 'fifa.worldq.uefa',
+    '102540': 'fifa.worldq.caf',
+    '101680': 'fifa.worldq.afc',
+    '101280': 'fifa.worldq.concacaf',
+    '100787': 'fifa.worldq.conmebol',
+    '104327': 'fifa.worldq.ofc',
     '104316': 'uefa.euro',
     '100816': 'uefa.nations',
     '102648': 'bra.1',
@@ -66,9 +72,29 @@ def clear_espn_scoreboard_cache() -> None:
     _espn_league_names.clear()
 
 
+_CLUB_AFFIXES = frozenset({
+    'fc', 'cf', 'sc', 'afc', 'ac', 'as', 'fk', 'sk', 'bk', 'sv', 'bv',
+    'vfl', 'vfb', 'tsg', 'fsv', 'rc', 'cd', 'ca', 'ud', 'us', 'ss', 'ssc',
+    'uc', 'sd', 'rcd', 'ogc', 'osc', 'kv', 'vv', 'if', 'ik', 'ff', 'gf',
+    'hnk', 'kf', 'nk', 'cs', 'rsc', 'krc', 'acf', 'fbc', 'srl',
+    'club', 'calcio', 'fotball', 'futbol', 'fodbold', 'football', 'sport',
+})
+
+
 def _ascii_fold(value: str) -> str:
     stripped = ''.join(ch for ch in unicodedata.normalize('NFKD', value) if not unicodedata.combining(ch))
     return normal(stripped)
+
+
+def _strip_club_affixes(value: str) -> str:
+    folded = _ascii_fold(value)
+    cleaned = ''.join(ch if ch.isalnum() else ' ' for ch in folded)
+    tokens = [
+        tok for tok in cleaned.split()
+        if tok not in _CLUB_AFFIXES and not (len(tok) == 4 and tok.isdecimal() and 1850 <= int(tok) <= 2029)
+    ]
+    result = ' '.join(tokens)
+    return result if len(result) >= 3 else ''
 
 
 def fetch_espn_scoreboard(client: httpx.Client, slug: str, day: date) -> list[dict]:
@@ -217,15 +243,19 @@ def find_espn_football_candidates(
     league_external_id: str | None = None,
     home_aliases: set[str] | None = None,
     away_aliases: set[str] | None = None,
+    diagnostics: dict | None = None,
 ) -> list[SourceGame]:
     home_exact = _team_names('football', home_name, home_aliases)
     away_exact = _team_names('football', away_name, away_aliases)
     home_folded = {folded for val in home_exact if (folded := _ascii_fold(val))}
     away_folded = {folded for val in away_exact if (folded := _ascii_fold(val))}
+    home_stripped = {stripped for val in home_exact if (stripped := _strip_club_affixes(val))}
+    away_stripped = {stripped for val in away_exact if (stripped := _strip_club_affixes(val))}
     utc_start, days = _espn_dates_for(starts_at)
 
     for slug in _espn_slugs_for(league_external_id):
-        matched: dict[str, SourceGame] = {}
+        exact_matched: dict[str, SourceGame] = {}
+        stripped_matched: dict[str, SourceGame] = {}
         for day in days:
             events = fetch_espn_scoreboard(client, slug, day)
             default_league = _espn_league_names.get((slug, day.strftime('%Y%m%d')))
@@ -241,9 +271,23 @@ def find_espn_football_candidates(
                 home_ok = any(normal(c) in home_exact or _ascii_fold(c) in home_folded for c in ev_home_names)
                 away_ok = any(normal(c) in away_exact or _ascii_fold(c) in away_folded for c in ev_away_names)
                 if home_ok and away_ok:
-                    matched[game.external_id] = game
-        if matched:
-            return sorted(matched.values(), key=lambda item: (item.starts_at, item.external_id))
+                    exact_matched[game.external_id] = game
+                    continue
+                if home_stripped and away_stripped:
+                    home_s = any((s := _strip_club_affixes(c)) and s in home_stripped for c in ev_home_names)
+                    away_s = any((s := _strip_club_affixes(c)) and s in away_stripped for c in ev_away_names)
+                    if home_s and away_s:
+                        stripped_matched[game.external_id] = game
+        if exact_matched:
+            if diagnostics is not None:
+                diagnostics['matched_slug'] = slug
+                diagnostics['match_mode'] = 'exact'
+            return sorted(exact_matched.values(), key=lambda item: (item.starts_at, item.external_id))
+        if stripped_matched:
+            if diagnostics is not None:
+                diagnostics['matched_slug'] = slug
+                diagnostics['match_mode'] = 'affix_stripped'
+            return sorted(stripped_matched.values(), key=lambda item: (item.starts_at, item.external_id))
     return []
 
 

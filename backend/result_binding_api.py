@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from . import auth
 from .models import Game, League, ResultBindingRequest, Team
-from .result_binding import retry_binding_now
+from .result_binding import record_verified_binding_aliases, retry_binding_now
 from .scheduler import db_now, revive_watch_poll, watch_game
 
 router = APIRouter(prefix='/api/v1')
@@ -144,9 +144,11 @@ def confirm_binding(request: Request, game_id: uuid.UUID, body: ConfirmBinding):
             elif item.state != 'needs_review' or not any(x.get('id') == body.fixture_id for x in item.candidates):
                 return auth.error(request, 409, 'BINDING_INVALID', '候选已变化或不存在，请重新核对')
             else:
+                matched_candidate = next((x for x in item.candidates if x.get('id') == body.fixture_id), None)
                 item.fixture_id = body.fixture_id
                 item.state = 'bound'
                 item.updated_at = db_now(db)
+                record_verified_binding_aliases(db, game_id, matched_candidate)
                 watch_game(db, game_id)
                 revive_watch_poll(db, game_id)
                 db.flush()

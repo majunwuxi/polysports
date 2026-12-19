@@ -129,7 +129,15 @@ def test_process_pending_binding_uses_espn_for_football(monkeypatch, mode):
         def begin(self):
             return nullcontext()
 
+        def begin_nested(self):
+            return nullcontext()
+
+        def flush(self):
+            return None
+
         def scalar(self, query):
+            if 'result_binding_requests.fixture_id =' in str(query):
+                return None
             return request
 
         def scalars(self, query):
@@ -166,7 +174,8 @@ def test_process_pending_binding_uses_espn_for_football(monkeypatch, mode):
     assert api_football_calls == []
 
     assert request.provider == 'espn_football'
-    assert request.state == 'needs_review'
+    assert request.state == 'bound'
+    assert request.fixture_id == '401874761'
     assert request.last_error_code is None
     assert request.candidates == [
         {
@@ -373,3 +382,139 @@ def test_request_binding_uses_espn_for_football_and_balldontlie_for_nba(monkeypa
     result_binding.request_binding_for_accepted_order(_Db(), 'f1')
     result_binding.request_binding_for_accepted_order(_Db(), 'n1')
     assert [row['provider'] for row in inserted] == ['espn_football', 'balldontlie']
+
+
+def test_unique_football_espn_fixture_id_guards():
+    starts = datetime(2026, 12, 19, 15, 0, tzinfo=UTC)
+    match = S(provider='espn_football', external_id='401874761', starts_at=starts + timedelta(minutes=25))
+
+    assert result_binding.unique_football_espn_fixture_id('football', starts, [match], {'matched_slug': 'ita.1'}) == '401874761'
+    # Unmapped 'all' slug must stay in needs_review.
+    assert result_binding.unique_football_espn_fixture_id('football', starts, [match], {'matched_slug': 'all'}) is None
+    assert result_binding.unique_football_espn_fixture_id('football', starts, [match], {}) is None
+    # Kickoff delta > 30 minutes must stay in needs_review.
+    far_match = S(provider='espn_football', external_id='401874761', starts_at=starts + timedelta(minutes=45))
+    assert result_binding.unique_football_espn_fixture_id('football', starts, [far_match], {'matched_slug': 'ita.1'}) is None
+    # Multiple candidates must stay in needs_review.
+    assert result_binding.unique_football_espn_fixture_id('football', starts, [match, match], {'matched_slug': 'ita.1'}) is None
+
+
+def test_espn_club_affix_stripping_matches_safe_variants_and_blocks_conflicts():
+    espn_football.clear_espn_scoreboard_cache()
+    starts = datetime(2026, 12, 19, 15, 0, tzinfo=UTC)
+    payload = {
+        'leagues': [{'name': 'Test League'}],
+        'events': [
+            {
+                'id': '900101',
+                'date': '2026-12-19T15:00Z',
+                'competitions': [{
+                    'date': '2026-12-19T15:00Z',
+                    'status': {'type': {'name': 'STATUS_SCHEDULED'}},
+                    'competitors': [
+                        {'homeAway': 'home', 'team': {'id': '1', 'displayName': 'Lugano', 'shortDisplayName': 'Lugano', 'name': 'Lugano'}},
+                        {'homeAway': 'away', 'team': {'id': '2', 'displayName': 'Werder Bremen', 'shortDisplayName': 'Bremen', 'name': 'Werder Bremen'}},
+                    ],
+                }],
+            },
+            {
+                'id': '900102',
+                'date': '2026-12-19T15:00Z',
+                'competitions': [{
+                    'date': '2026-12-19T15:00Z',
+                    'status': {'type': {'name': 'STATUS_SCHEDULED'}},
+                    'competitors': [
+                        {'homeAway': 'home', 'team': {'id': '3', 'displayName': 'Manchester City', 'shortDisplayName': 'Man City', 'name': 'Manchester City'}},
+                        {'homeAway': 'away', 'team': {'id': '4', 'displayName': 'Atletico Madrid', 'shortDisplayName': 'Atletico', 'name': 'Atletico Madrid'}},
+                    ],
+                }],
+            },
+            {
+                'id': '900103',
+                'date': '2026-12-19T15:00Z',
+                'competitions': [{
+                    'date': '2026-12-19T15:00Z',
+                    'status': {'type': {'name': 'STATUS_SCHEDULED'}},
+                    'competitors': [
+                        {'homeAway': 'home', 'team': {'id': '5', 'displayName': 'Rosario Central', 'shortDisplayName': 'Rosario', 'name': 'Rosario Central'}},
+                        {'homeAway': 'away', 'team': {'id': '6', 'displayName': 'Gimnasia L.P.', 'shortDisplayName': 'Gimnasia LP', 'name': 'Gimnasia L.P.'}},
+                    ],
+                }],
+            },
+        ],
+    }
+    diag = {}
+    with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=payload))) as client:
+        ok = espn_football.find_espn_football_candidates(
+            client, starts, 'FC Lugano 1908', 'SV Werder Bremen', league_external_id='1494', diagnostics=diag
+        )
+        assert [m.external_id for m in ok] == ['900101']
+        assert diag == {'matched_slug': 'ger.1', 'match_mode': 'affix_stripped'}
+
+        assert espn_football.find_espn_football_candidates(
+            client, starts, 'Manchester United FC', 'Real Madrid CF', league_external_id='1494'
+        ) == []
+        assert espn_football.find_espn_football_candidates(
+            client, starts, 'CA Rosario Central', 'CA Gimnasia y Esgrima de Mendoza', league_external_id='1494'
+        ) == []
+    espn_football.clear_espn_scoreboard_cache()
+
+
+def test_wcq_competitions_map_to_espn_slugs():
+    expected = {
+        '102544': 'fifa.worldq.uefa',
+        '102540': 'fifa.worldq.caf',
+        '101680': 'fifa.worldq.afc',
+        '101280': 'fifa.worldq.concacaf',
+        '100787': 'fifa.worldq.conmebol',
+        '104327': 'fifa.worldq.ofc',
+    }
+    for comp_id, slug in expected.items():
+        assert espn_football.COMPETITION_TO_ESPN_SLUG.get(comp_id) == slug
+
+
+def test_record_verified_binding_aliases(monkeypatch):
+    upserted = []
+
+    class _FakeInsert:
+        def __init__(self, model):
+            self.model = model
+            self.vals = {}
+
+        def values(self, **kwargs):
+            self.vals = kwargs
+            return self
+
+        def on_conflict_do_update(self, **kwargs):
+            return self
+
+    entities = {
+        'g-fb': S(id='g-fb', sport='football', home_team_id='h1', away_team_id='a1'),
+        'g-nba': S(id='g-nba', sport='nba', home_team_id='h2', away_team_id='a2'),
+        'h1': S(id='h1', source_name='Vancouver Whitecaps FC'),
+        'a1': S(id='a1', source_name='New England Revolution'),
+        'h2': S(id='h2', source_name='Lakers'),
+        'a2': S(id='a2', source_name='Celtics'),
+    }
+
+    class _Db:
+        def get(self, model, ident):
+            return entities.get(ident)
+
+        def execute(self, stmt):
+            upserted.append(stmt.vals)
+
+    monkeypatch.setattr(result_binding, 'insert', _FakeInsert)
+
+    count = result_binding.record_verified_binding_aliases(
+        _Db(), 'g-fb', {'home': 'Vancouver Whitecaps', 'away': 'New England Revolution'}
+    )
+    assert count == 1
+    assert len(upserted) == 1
+    assert upserted[0]['team_id'] == 'h1'
+    assert upserted[0]['alias'] == 'Vancouver Whitecaps'
+    assert upserted[0]['normalized_alias'] == 'vancouver whitecaps'
+    assert upserted[0]['verified'] is True
+
+    # NBA games are ignored.
+    assert result_binding.record_verified_binding_aliases(_Db(), 'g-nba', {'home': 'Los Angeles Lakers', 'away': 'Boston Celtics'}) == 0

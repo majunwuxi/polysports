@@ -217,11 +217,69 @@ def _no_match_retry_delay(request, previous_error: str | None, now) -> timedelta
     if age < timedelta(hours=6):
         return timedelta(minutes=60)
     return timedelta(minutes=120)
+def record_verified_binding_aliases(db, game_id, candidate: dict | None) -> int:
+    """在管理员人工确认足球赛果绑定后，把 ESPN 队名回写为已核验别名，避免后续重复人工确认。"""
+    if not isinstance(candidate, dict):
+        return 0
+    game = db.get(Game, game_id)
+    if not game or game.sport != 'football':
+        return 0
+    saved = 0
+    for team_id, raw_alias in ((game.home_team_id, candidate.get('home')), (game.away_team_id, candidate.get('away'))):
+        if not isinstance(raw_alias, str):
+            continue
+        alias = raw_alias.strip()
+        if not (1 <= len(alias) <= 200):
+            continue
+        normalized = normal(alias)
+        if not normalized:
+            continue
+        team = db.get(Team, team_id)
+        if team is None or normal(team.source_name) == normalized:
+            continue
+        stmt = (
+            insert(TeamAlias)
+            .values(
+                id=uuid.uuid4(),
+                team_id=team.id,
+                alias=alias,
+                normalized_alias=normalized,
+                language='en',
+                verified=True,
+            )
+            .on_conflict_do_update(
+                index_elements=['team_id', 'normalized_alias', 'language'],
+                set_={'verified': True, 'alias': alias},
+            )
+        )
+        db.execute(stmt)
+        saved += 1
+    return saved
+
+
 def unique_nba_fixture_id(sport, matches):
     """只允许唯一、明确的 NBA 数字来源编号自动绑定。"""
     if sport != 'nba' or len(matches) != 1:
         return None
     ident = matches[0].external_id
+    return ident if isinstance(ident, str) and ident.isascii() and ident.isdigit() and len(ident) <= 255 else None
+
+
+def unique_football_espn_fixture_id(sport, starts_at, matches, diagnostics=None):
+    """仅当足球 ESPN 匹配满足指定联赛 slug、唯一候选且开赛时间差 ≤ ±30 分钟时自动绑定。"""
+    if sport != 'football' or len(matches) != 1:
+        return None
+    match = matches[0]
+    if getattr(match, 'provider', None) != 'espn_football':
+        return None
+    matched_slug = (diagnostics or {}).get('matched_slug')
+    if not matched_slug or matched_slug == 'all':
+        return None
+    match_start = match.starts_at.astimezone(UTC) if match.starts_at.tzinfo else match.starts_at.replace(tzinfo=UTC)
+    ref_start = starts_at.astimezone(UTC) if starts_at.tzinfo else starts_at.replace(tzinfo=UTC)
+    if abs((match_start - ref_start).total_seconds()) > 1800:
+        return None
+    ident = match.external_id
     return ident if isinstance(ident, str) and ident.isascii() and ident.isdigit() and len(ident) <= 255 else None
 
 
@@ -274,6 +332,7 @@ def _fetch_binding_candidates(ctx: dict, settings, client) -> tuple[list | None,
                 league_external_id=ctx['league_external_id'],
                 home_aliases=ctx['home_aliases'],
                 away_aliases=ctx['away_aliases'],
+                diagnostics=diagnostics,
             )
             if not matches:
                 log.info(
@@ -354,7 +413,9 @@ def _apply_binding_result(
                 )
             else:
                 request.state = 'needs_review'
-                fixture_id = unique_nba_fixture_id(ctx['sport'], matches)
+                fixture_id = unique_nba_fixture_id(ctx['sport'], matches) or unique_football_espn_fixture_id(
+                    ctx['sport'], ctx['starts_at'], matches, diagnostics
+                )
                 if fixture_id:
                     # 约束之外再按来源编号串行化，避免两个赛事并发绑定同一场比赛。
                     db.execute(
