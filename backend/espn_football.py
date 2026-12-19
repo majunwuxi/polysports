@@ -188,7 +188,15 @@ def _parse_espn_event(
 
 def _espn_dates_for(starts_at: datetime) -> tuple[datetime, list[date]]:
     utc_start = starts_at.astimezone(UTC) if starts_at.tzinfo else starts_at.replace(tzinfo=UTC)
-    return utc_start, sorted({(utc_start - timedelta(hours=2)).date(), (utc_start + timedelta(hours=2)).date()})
+    # ESPN scoreboard dates follow US Eastern calendar days (UTC-5/UTC-4), so matches
+    # kicking off in early UTC hours (e.g. MLS / Americas evening games) appear under
+    # the previous calendar date.
+    days = sorted({
+        (utc_start - timedelta(hours=8)).date(),
+        utc_start.date(),
+        (utc_start + timedelta(hours=2)).date(),
+    })
+    return utc_start, days
 
 
 def _espn_slugs_for(league_external_id: str | None) -> list[str]:

@@ -276,3 +276,68 @@ def test_worker_polls_native_espn_football_binding_without_api_football(monkeypa
     assert watch.state == 'completed'
     assert job.status == 'done'
     espn_football.clear_espn_scoreboard_cache()
+
+
+def test_find_espn_football_candidates_early_utc_mls_checks_previous_day():
+    espn_football.clear_espn_scoreboard_cache()
+    queried_dates = []
+    mls_event = {
+        'leagues': [{'name': 'MLS'}],
+        'events': [
+            {
+                'id': '401938809',
+                'date': '2026-12-19T02:00Z',
+                'competitions': [
+                    {
+                        'date': '2026-12-19T02:00Z',
+                        'status': {'type': {'name': 'STATUS_SCHEDULED'}},
+                        'competitors': [
+                            {
+                                'homeAway': 'home',
+                                'team': {
+                                    'id': '9727',
+                                    'displayName': 'Vancouver Whitecaps',
+                                    'shortDisplayName': 'Vancouver',
+                                    'name': 'Vancouver Whitecaps',
+                                },
+                            },
+                            {
+                                'homeAway': 'away',
+                                'team': {
+                                    'id': '189',
+                                    'displayName': 'New England Revolution',
+                                    'shortDisplayName': 'New England',
+                                    'name': 'New England Revolution',
+                                },
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+    def handler(request):
+        day = request.url.params.get('dates')
+        queried_dates.append(day)
+        if day == '20261218':
+            return httpx.Response(200, json=mls_event)
+        return httpx.Response(200, json={'leagues': [{'name': 'MLS'}], 'events': []})
+
+    starts = datetime(2026, 12, 19, 2, 0, tzinfo=UTC)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        candidates = espn_football.find_espn_football_candidates(
+            client, starts, 'Vancouver Whitecaps FC', 'New England Revolution', league_external_id='100100'
+        )
+        assert queried_dates == ['20261218', '20261219']
+        assert len(candidates) == 1
+        assert candidates[0].external_id == '401938809'
+        assert candidates[0].provider == 'espn_football'
+
+        by_id = espn_football.fetch_espn_football_by_id(
+            client, '401938809', starts, league_external_id='100100'
+        )
+        assert by_id.external_id == '401938809'
+        assert len(queried_dates) == 2
+
+    espn_football.clear_espn_scoreboard_cache()

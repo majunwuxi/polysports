@@ -25,11 +25,11 @@ function setup(summaryResponse:()=>Promise<Response>=()=>Promise.resolve(json(su
   return {view:mount(SportsCenter,{global:{plugins:[router]}}),fetchMock}
 }
 
-it('比赛排在绑定详情前，筛选区保留待确认数量和锚点',async()=>{
+it('绑定详情排在页面顶部，筛选区保留待确认数量和锚点',async()=>{
   const {view}=setup()
   await flushPromises()
   expect(view.get('.game-tools a[href="#binding-summary"]').text()).toContain('1 待确认')
-  expect(view.findAll('.game-card, #binding-summary').map(el=>el.element.id)).toEqual(['','binding-summary'])
+  expect(view.findAll('#binding-summary, .game-card').map(el=>el.element.id)).toEqual(['binding-summary',''])
   view.unmount()
 })
 

@@ -393,10 +393,11 @@ onDeactivated(()=>{
   <AppSidebar :open="menuOpen" @toggle="menuOpen=!menuOpen" />
   <main class="workspace"><AppTopbar :breadcrumb="'工作台 / '+title()" :username="session.username" @sign-out="signOut" />
     <div class="page-heading"><div><h1>{{title()}}</h1><p class="muted">时间显示为北京时间；赛事由配置的数据源提供。</p></div></div>
+    <ResultBindingSummary id="binding-summary" v-if="sport()==='football'" :summary="bindingSummary" :loading="bindingSummaryLoading" :error="bindingSummaryError" :action-error="bindingActionError" :busy="bindingBusy" :expanded="expandedBinding" @refresh="loadBindingSummary" @open="openSummaryBinding" @confirm="confirmSummaryBinding" @retry="retrySummaryBinding" @retry-all="retryAllSummaryBindings" />
     <div class="game-tools"><RouterLink :to="{query:route.query.watched==='1'?{}:{watched:'1'}}">{{route.query.watched==='1'?'查看全部赛事':'只看关注'}}</RouterLink><label for="range">赛事范围</label><select id="range" v-model="selectedRange" @change="load()"><option value="upcoming">{{sport()==='football'?'过去 2 小时 30 分至未来 18 小时':'过去 3 小时至未来 18 小时'}}</option><option value="history">历史赛事</option></select><button class="text-button" @click="load()">刷新</button>
       <a v-if="sport()==='football'" href="#binding-summary" class="binding-link">
         赛果绑定 <strong v-if="bindingSummaryError || bindingActionError">查看异常</strong>
-        <strong v-else-if="bindingSummary?.totals?.needs_review">{{ bindingSummary.totals.needs_review }} 待确认</strong> ↓
+        <strong v-else-if="bindingSummary?.totals?.needs_review">{{ bindingSummary.totals.needs_review }} 待确认</strong> ↑
       </a>
     </div>
     <p class="muted" v-if="lastSync">{{lastSync.started_at ? '最近同步' : '计划同步'}}：{{formatDateTime(lastSync.started_at || lastSync.scheduled_for)}} UTC+8 · {{lastSync.status === 'succeeded' ? '成功' : lastSync.status === 'failed' ? '失败' : lastSync.status === 'queued' ? '排队中' : lastSync.status === 'running' ? '进行中' : '未知'}}<span v-if="lastSync.error_code">（{{lastSync.error_code}}）</span></p><p class="muted" v-else>尚无同步记录。</p><p v-if="!detailModal?.isOpen" role="status" class="form-message">{{message}}</p><p v-if="loading && !games.length">正在加载…</p><p v-else-if="!games.length && !message" class="muted">暂无已保存赛事。若尚未同步，请先配置数据源并运行同步命令。</p>
@@ -407,7 +408,6 @@ onDeactivated(()=>{
       </template>
     </div>
     <button v-if="next" class="primary more" :disabled="loading" @click="load(true)">加载更多</button>
-    <ResultBindingSummary id="binding-summary" v-if="sport()==='football'" :summary="bindingSummary" :loading="bindingSummaryLoading" :error="bindingSummaryError" :action-error="bindingActionError" :busy="bindingBusy" :expanded="expandedBinding" @refresh="loadBindingSummary" @open="openSummaryBinding" @confirm="confirmSummaryBinding" @retry="retrySummaryBinding" @retry-all="retryAllSummaryBindings" />
     <GameDetailDialog
       ref="detailModal"
       :sport="sport()"

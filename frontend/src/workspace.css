@@ -85,7 +85,7 @@ button:disabled { cursor: not-allowed }
 .game-tools .binding-link { margin-left: auto; background: transparent }
 .binding-link strong { color: #994813 }
 .game-tools + .muted { font-size: 13px }
-.workspace .binding-summary { margin-top: 24px; scroll-margin-top: 20px }
+.workspace .binding-summary { margin-top: 0; margin-bottom: 18px; scroll-margin-top: 20px }
 .workspace .games-list { grid-template-columns: repeat(auto-fill,minmax(min(100%,335px),1fr)) }
 .games-list .day-divider { font-size: 15px; color: var(--pine); margin: 18px 0 0 }
 .games-list .game-card { padding: 16px; display: flex; flex-direction: column }
