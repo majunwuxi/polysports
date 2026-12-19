@@ -67,7 +67,7 @@ def request_binding_for_accepted_order(db, game_id):
         return
     if game.sport not in ('football', 'nba'):
         raise ValueError('unsupported sport')
-    provider = 'api_football' if game.sport == 'football' else 'balldontlie'
+    provider = 'espn_football' if game.sport == 'football' else 'balldontlie'
     stmt = insert(ResultBindingRequest).values(id=uuid.uuid4(), game_id=game.id, provider=provider, state='pending')
     db.execute(stmt.on_conflict_do_nothing(index_elements=['game_id']))
     watch_game(db, game.id)
@@ -258,17 +258,12 @@ def _build_binding_ctx(db, request) -> dict:
 
 
 def _fetch_binding_candidates(ctx: dict, settings, client) -> tuple[list | None, str | None, str, dict]:
-    if ctx['provider'] == 'api_football':
-        key_arg = api_football_keys_from_settings(settings)
-    else:
-        secret = settings.balldontlie_key
-        key_arg = secret.get_secret_value() if secret else ''
     matches = None
     diagnostics = {}
     error_code = None
-    resolved_provider = ctx['provider']
+    resolved_provider = 'espn_football' if ctx['sport'] == 'football' else ctx['provider']
     try:
-        if ctx['provider'] == 'espn_football':
+        if ctx['sport'] == 'football':
             from .espn_football import find_espn_football_candidates
 
             matches = find_espn_football_candidates(
@@ -280,9 +275,17 @@ def _fetch_binding_candidates(ctx: dict, settings, client) -> tuple[list | None,
                 home_aliases=ctx['home_aliases'],
                 away_aliases=ctx['away_aliases'],
             )
-        elif ctx['provider'] == 'api_football' and not key_arg:
-            error_code = 'missing_api_key'
+            if not matches:
+                log.info(
+                    'binding_espn_no_match starts_at=%s league=%s home=%s away=%s',
+                    ctx['starts_at'].isoformat(),
+                    ctx['league_external_id'],
+                    ctx['home_name'],
+                    ctx['away_name'],
+                )
         else:
+            secret = settings.balldontlie_key
+            key_arg = secret.get_secret_value() if secret else ''
             matches = find_fixture_candidates(
                 client,
                 key_arg,
@@ -299,43 +302,6 @@ def _fetch_binding_candidates(ctx: dict, settings, client) -> tuple[list | None,
     except Exception:
         log.exception('binding_fetch_failed request_id=%s', ctx['request_id'])
         error_code = 'internal_error'
-
-    if (
-        ctx['sport'] == 'football'
-        and ctx['provider'] == 'api_football'
-        and error_code in _API_FOOTBALL_UNAVAILABLE_ERRORS
-    ):
-        try:
-            from .espn_football import find_espn_football_candidates
-
-            espn_matches = find_espn_football_candidates(
-                client,
-                ctx['starts_at'],
-                ctx['home_name'],
-                ctx['away_name'],
-                league_external_id=ctx['league_external_id'],
-                home_aliases=ctx['home_aliases'],
-                away_aliases=ctx['away_aliases'],
-            )
-        except Exception as espn_exc:
-            log.warning(
-                'binding_espn_fallback_failed request_id=%s error=%s',
-                ctx['request_id'],
-                str(espn_exc)[:200],
-            )
-        else:
-            error_code = None
-            matches = espn_matches
-            if espn_matches:
-                resolved_provider = 'espn_football'
-            else:
-                log.info(
-                    'binding_espn_no_match starts_at=%s league=%s home=%s away=%s',
-                    ctx['starts_at'].isoformat(),
-                    ctx['league_external_id'],
-                    ctx['home_name'],
-                    ctx['away_name'],
-                )
 
     return matches, error_code, resolved_provider, diagnostics
 
@@ -371,6 +337,8 @@ def _apply_binding_result(
                 }
                 for item in matches
             ]
+            if resolved_provider != request.provider:
+                request.provider = resolved_provider
             request.last_error_code = None if matches else 'no_matching_fixture'
             if not matches:
                 next_delay = _no_match_retry_delay(request, previous_error, now)
@@ -378,15 +346,13 @@ def _apply_binding_result(
                 log.info(
                     'binding_no_match sport=%s provider=%s starts_at=%s home=%s away=%s %s',
                     ctx['sport'],
-                    ctx['provider'],
+                    resolved_provider,
                     ctx['starts_at'].isoformat(),
                     ctx['home_name'],
                     ctx['away_name'],
                     json.dumps(diagnostics, ensure_ascii=False, default=str),
                 )
             else:
-                if resolved_provider != request.provider:
-                    request.provider = resolved_provider
                 request.state = 'needs_review'
                 fixture_id = unique_nba_fixture_id(ctx['sport'], matches)
                 if fixture_id:

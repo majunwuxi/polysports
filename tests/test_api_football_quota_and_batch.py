@@ -203,29 +203,30 @@ def test_process_pending_binding_defers_quota_and_backs_off_no_match(monkeypatch
             self.executed.append(str(stmt))
             return None
 
-    deferred = []
+    from backend import espn_football
+
+    espn_calls = []
+    api_football_calls = []
     monkeypatch.setattr(result_binding, 'Session', _Db)
     monkeypatch.setattr(result_binding, 'db_now', lambda db: now)
     monkeypatch.setattr(
         result_binding,
-        '_defer_api_football_bindings',
-        lambda db, ts, reset_at, exclude_request_id=None: deferred.append((reset_at, exclude_request_id)),
+        'find_fixture_candidates',
+        lambda *args, **kwargs: api_football_calls.append(1),
     )
-
-    def raise_quota(*args, **kwargs):
-        raise SourceError('provider_error_requests')
-
-    monkeypatch.setattr(result_binding, 'find_fixture_candidates', raise_quota)
+    monkeypatch.setattr(
+        espn_football,
+        'find_espn_football_candidates',
+        lambda *args, **kwargs: espn_calls.append(1) or [],
+    )
     settings = S(api_football_key=S(get_secret_value=lambda: 'k'), balldontlie_key=None)
-    assert result_binding.process_pending_binding(None, settings, None)
-    expected_reset = datetime(2026, 12, 14, 0, 5, 0, tzinfo=UTC)
-    assert request.next_attempt_at == expected_reset
-    assert deferred == [(expected_reset, req_id)]
-
-    # Repeated no_matching_fixture (age 3h) backs off to 60 minutes.
+    # Legacy api_football pending football rows migrate to espn_football and back off to 60 min (age 3h).
     request.last_error_code = 'no_matching_fixture'
-    monkeypatch.setattr(result_binding, 'find_fixture_candidates', lambda *args, **kwargs: [])
     assert result_binding.process_pending_binding(None, settings, None)
+    assert api_football_calls == []
+    assert espn_calls == [1]
+    assert request.provider == 'espn_football'
+    assert request.last_error_code == 'no_matching_fixture'
     assert request.next_attempt_at == now + timedelta(minutes=60)
 
 
@@ -246,8 +247,14 @@ def test_worker_fetch_work_batches_football_polls_and_caches_siblings(monkeypatc
         watch2_id: S(id=watch2_id, state='active', game_id=game2_id),
     }
     games = {
-        game1_id: S(id=game1_id, provider='polymarket', external_id='pm-1', status='scheduled', home_score=None, away_score=None),
-        game2_id: S(id=game2_id, provider='polymarket', external_id='pm-2', status='scheduled', home_score=None, away_score=None),
+        game1_id: S(id=game1_id, provider='polymarket', external_id='pm-1', status='scheduled', home_score=None, away_score=None, starts_at=now, home_team_id='h1', away_team_id='a1', league_id=None),
+        game2_id: S(id=game2_id, provider='polymarket', external_id='pm-2', status='scheduled', home_score=None, away_score=None, starts_at=now, home_team_id='h2', away_team_id='a2', league_id=None),
+    }
+    teams = {
+        'h1': S(id='h1', source_name='Home 1', name_zh=None, translation_status='missing'),
+        'a1': S(id='a1', source_name='Away 1', name_zh=None, translation_status='missing'),
+        'h2': S(id='h2', source_name='Home 2', name_zh=None, translation_status='missing'),
+        'a2': S(id='a2', source_name='Away 2', name_zh=None, translation_status='missing'),
     }
     bindings = {
         game1_id: S(game_id=game1_id, state='bound', provider='api_football', fixture_id='1494833'),
@@ -272,49 +279,37 @@ def test_worker_fetch_work_batches_football_polls_and_caches_siblings(monkeypatc
                 return watches[ident]
             if ident in games:
                 return games[ident]
+            if ident in teams:
+                return teams[ident]
             return None
 
         def scalar(self, query):
             return bindings[games[watches[jobs[self.current_job_id].watched_game_id].game_id].id]
 
-    batch_calls = []
+        def scalars(self, query):
+            return iter([])
 
-    def fake_batch(key, ids, client):
-        batch_calls.append(ids)
-        return {
-            '1494833': S(provider='api_football', external_id='1494833', status='finished', home_score=2, away_score=1),
-            '1494832': S(provider='api_football', external_id='1494832', status='finished', home_score=1, away_score=0),
-        }
+    api_calls = []
+    espn_calls = []
+
+    def fake_espn(client, starts_at, home_name, away_name, **kwargs):
+        espn_calls.append((home_name, away_name))
+        return S(provider='espn_football', external_id=f'espn-{home_name[-1]}', status='finished', home_score=2, away_score=1, provider_status='FT')
 
     monkeypatch.setattr(worker, 'Session', _Db)
     monkeypatch.setattr(worker, 'db_now', lambda db: now)
-    monkeypatch.setattr(
-        worker,
-        '_collect_due_football_batch_ids',
-        lambda db, ts, excl, primary: [primary, '1494832'] if primary == '1494833' else [primary],
-    )
-    monkeypatch.setattr(worker, 'fetch_football_games_batch', fake_batch)
+    monkeypatch.setattr(worker, 'fetch_football_games_batch', lambda *a, **kw: api_calls.append('batch'))
+    monkeypatch.setattr(worker, 'fetch_game', lambda *a, **kw: api_calls.append('single'))
+    monkeypatch.setattr(worker, 'fetch_espn_football_result', fake_espn)
     settings = S(api_football_key=S(get_secret_value=lambda: 'k'), balldontlie_key=None)
 
     res1 = worker.fetch_work(None, job1_id, token, settings, None)
     res2 = worker.fetch_work(None, job2_id, token, settings, None)
 
-    assert res1.external_id == '1494833'
-    assert res2.external_id == '1494832'
-    assert batch_calls == [['1494833', '1494832']]
-
-    # If batch endpoint rejects ids/plan, fallback to single fetch_game.
-    worker.clear_football_poll_cache()
-    monkeypatch.setattr(worker, 'fetch_football_games_batch', lambda *a, **kw: (_ for _ in ()).throw(SourceError('provider_error_ids')))
-    fallback = []
-    monkeypatch.setattr(
-        worker,
-        'fetch_game',
-        lambda provider, key, ext_id, client: fallback.append(ext_id) or S(provider=provider, external_id=ext_id),
-    )
-    res_fb = worker.fetch_work(None, job1_id, token, settings, None)
-    assert res_fb.external_id == '1494833'
-    assert fallback == ['1494833']
+    assert res1.provider == 'espn_football' and res1.external_id == 'espn-1'
+    assert res2.provider == 'espn_football' and res2.external_id == 'espn-2'
+    assert api_calls == []
+    assert espn_calls == [('Home 1', 'Away 1'), ('Home 2', 'Away 2')]
 
 
 def test_worker_apply_work_defers_quota_without_killing_job(monkeypatch):

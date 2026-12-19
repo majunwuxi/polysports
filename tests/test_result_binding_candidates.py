@@ -138,11 +138,11 @@ def test_worker_autobind_and_conflict_with_mocked_db(monkeypatch,initial,matches
 
 
 def test_worker_football_passes_verified_aliases(monkeypatch):
-    from backend import result_binding as module
+    from backend import espn_football, result_binding as module
     request=S(id='mock-binding',game_id='mock-game',provider='api_football',state='pending',
               fixture_id=None,candidates=[],last_error_code='no_matching_fixture',
               next_attempt_at=START,updated_at=START)
-    game=S(id='mock-game',sport='football',starts_at=START,home_team_id='home',away_team_id='away')
+    game=S(id='mock-game',sport='football',starts_at=START,home_team_id='home',away_team_id='away',league_id=None)
     teams={'home':S(id='home',source_name='North Macedonia',name_zh=None,translation_status='missing'),
            'away':S(id='away',source_name='Slovenia',name_zh=None,translation_status='missing')}
     captured={}
@@ -161,9 +161,10 @@ def test_worker_football_passes_verified_aliases(monkeypatch):
         return [fixture('1545662','FYR Macedonia','Slovenia')]
     monkeypatch.setattr(module,'Session',Db)
     monkeypatch.setattr(module,'db_now',lambda db:START)
-    monkeypatch.setattr(module,'find_fixture_candidates',find)
+    monkeypatch.setattr(espn_football,'find_espn_football_candidates',find)
     settings=S(api_football_key=S(get_secret_value=lambda:'mock-key'),balldontlie_key=None)
     assert module.process_pending_binding(None,settings,None)
+    assert request.provider=='espn_football'
     assert request.state=='needs_review' and request.last_error_code is None
     assert captured['home_aliases']=={'North Macedonia'}
     assert captured['away_aliases']=={'Slovenia'}
@@ -203,7 +204,7 @@ def test_mendoza_alias_never_matches_gimnasia_la_plata():
 
 def test_retry_binding_now_runs_immediately_even_when_next_attempt_is_in_future(monkeypatch):
     from datetime import timedelta
-    from backend import result_binding as module
+    from backend import espn_football, result_binding as module
 
     future_attempt = START + timedelta(hours=2)
     request = S(
@@ -217,7 +218,7 @@ def test_retry_binding_now_runs_immediately_even_when_next_attempt_is_in_future(
         next_attempt_at=future_attempt,
         updated_at=START,
     )
-    game = S(id='mock-game', sport='football', starts_at=START, home_team_id='home', away_team_id='away')
+    game = S(id='mock-game', sport='football', starts_at=START, home_team_id='home', away_team_id='away', league_id=None)
     teams = {'home': S(id='home', source_name='FK Crvena zvezda', name_zh=None, translation_status='missing'),
              'away': S(id='away', source_name='Trabzonspor', name_zh=None, translation_status='missing')}
 
@@ -246,11 +247,12 @@ def test_retry_binding_now_runs_immediately_even_when_next_attempt_is_in_future(
     monkeypatch.setattr(module, 'Session', Db)
     monkeypatch.setattr(module, 'db_now', lambda db: START)
     rows = [fixture('9001', 'Red Star Belgrade', 'Trabzonspor', sport='football')]
-    monkeypatch.setattr(module, 'find_fixture_candidates', lambda *args, **kwargs: rows)
+    monkeypatch.setattr(espn_football, 'find_espn_football_candidates', lambda *args, **kwargs: rows)
     settings = S(api_football_key=S(get_secret_value=lambda: 'mock-key'), balldontlie_key=None)
 
     snapshot = module.retry_binding_now(None, settings, None, 'mock-game')
     assert snapshot is not None
+    assert snapshot['provider'] == 'espn_football'
     assert snapshot['state'] == 'needs_review'
     assert snapshot['error_code'] is None
     assert len(snapshot['candidates']) == 1

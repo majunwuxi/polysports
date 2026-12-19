@@ -40,7 +40,7 @@ const emit = defineEmits<{
         <div><span>自动匹配中</span><strong>{{ summary.totals.pending }}</strong></div>
         <div><span>已绑定</span><strong>{{ summary.totals.bound }}</strong></div>
       </div>
-      <p class="muted">后台会自动查询 API-FOOTBALL，找到候选后进入待确认。</p>
+      <p class="muted">后台会自动查询 ESPN 足球赛程，找到候选后进入待确认。</p>
       <p v-if="actionError" role="alert" class="form-message">{{ actionError }}</p>
       <div v-if="summary.items.length" class="binding-unbound">
         <span class="binding-unbound-label">未绑定球队</span>

@@ -206,25 +206,22 @@ def fetch_work(engine, job_id, token, settings, client):
                     'league_external_id': league.external_id if league else None,
                 }
             elif job.kind == 'result_poll' and provider == 'api_football':
-                cached_poll = _pop_football_poll_cache(external_id)
-                if cached_poll is None:
-                    poll_batch_ids = _collect_due_football_batch_ids(db, db_now(db), job_id, external_id)
-                    home_id = getattr(game, 'home_team_id', None)
-                    away_id = getattr(game, 'away_team_id', None)
-                    home = db.get(Team, home_id) if home_id else None
-                    away = db.get(Team, away_id) if away_id else None
-                    if home and away:
-                        league_id = getattr(game, 'league_id', None)
-                        league = db.get(League, league_id) if league_id else None
-                        fallback_ctx = {
-                            'game_external_id': game.external_id,
-                            'starts_at': game.starts_at,
-                            'home_name': home.source_name,
-                            'away_name': away.source_name,
-                            'home_aliases': verified_team_names(db, home),
-                            'away_aliases': verified_team_names(db, away),
-                            'league_external_id': league.external_id if league else None,
-                        }
+                home_id = getattr(game, 'home_team_id', None)
+                away_id = getattr(game, 'away_team_id', None)
+                home = db.get(Team, home_id) if home_id else None
+                away = db.get(Team, away_id) if away_id else None
+                if home and away:
+                    league_id = getattr(game, 'league_id', None)
+                    league = db.get(League, league_id) if league_id else None
+                    fallback_ctx = {
+                        'game_external_id': game.external_id,
+                        'starts_at': game.starts_at,
+                        'home_name': home.source_name,
+                        'away_name': away.source_name,
+                        'home_aliases': verified_team_names(db, home),
+                        'away_aliases': verified_team_names(db, away),
+                        'league_external_id': league.external_id if league else None,
+                    }
     if job.kind == 'ou45_snapshot':
         from .ou45_snapshots import fetch_ou45_snapshots
 
@@ -262,66 +259,36 @@ def fetch_work(engine, job_id, token, settings, client):
             )
         raise SourceError('invalid_provider')
     if provider == 'api_football':
-        api_football_keys = api_football_keys_from_settings(settings)
         if job.kind == 'result_poll':
-            if cached_poll is not None:
-                return cached_poll
-
-            def _poll_football(api_key: str):
-                if poll_batch_ids and len(poll_batch_ids) > 1:
-                    try:
-                        batch = fetch_football_games_batch(api_key, poll_batch_ids, client)
-                    except SourceError as exc:
-                        if exc.code not in ('provider_error_ids', 'provider_error_plan'):
-                            raise
-                        log.warning('football_batch_poll_fallback code=%s count=%s', exc.code, len(poll_batch_ids))
-                        return fetch_game('api_football', api_key, external_id, client)
-                    _store_football_poll_cache(batch, exclude_id=external_id)
-                    if external_id not in batch:
-                        raise SourceError('fixture_unavailable')
-                    return batch[external_id]
-                return fetch_game('api_football', api_key, external_id, client)
-
-            try:
-                return call_with_api_football_keys(api_football_keys, _poll_football)
-            except SourceError as exc:
-                if exc.code not in _ESPN_FALLBACK_ERRORS or not fallback_ctx:
-                    raise
-                try:
-                    espn_game = fetch_espn_football_result(
-                        client,
-                        fallback_ctx['starts_at'],
-                        fallback_ctx['home_name'],
-                        fallback_ctx['away_name'],
-                        league_external_id=fallback_ctx['league_external_id'],
-                        home_aliases=fallback_ctx['home_aliases'],
-                        away_aliases=fallback_ctx['away_aliases'],
-                    )
-                except Exception as fallback_exc:
-                    log.warning(
-                        'espn_fallback_failed game_external_id=%s error=%s',
-                        fallback_ctx['game_external_id'],
-                        str(fallback_exc)[:200],
-                    )
-                    espn_game = None
-                if espn_game is not None:
-                    log.info(
-                        'football_result_espn_fallback game_external_id=%s espn_id=%s status=%s provider_status=%s',
-                        fallback_ctx['game_external_id'],
-                        espn_game.external_id,
-                        espn_game.status,
-                        espn_game.provider_status,
-                    )
-                    return espn_game
+            if not fallback_ctx:
+                raise SourceError('fixture_unavailable')
+            espn_game = fetch_espn_football_result(
+                client,
+                fallback_ctx['starts_at'],
+                fallback_ctx['home_name'],
+                fallback_ctx['away_name'],
+                league_external_id=fallback_ctx['league_external_id'],
+                home_aliases=fallback_ctx['home_aliases'],
+                away_aliases=fallback_ctx['away_aliases'],
+            )
+            if espn_game is not None:
                 log.info(
-                    'espn_fallback_no_match game_external_id=%s league=%s home=%s away=%s api_error=%s',
+                    'football_result_espn_legacy_redirect game_external_id=%s espn_id=%s status=%s provider_status=%s',
                     fallback_ctx['game_external_id'],
-                    fallback_ctx['league_external_id'],
-                    fallback_ctx['home_name'],
-                    fallback_ctx['away_name'],
-                    exc.code,
+                    espn_game.external_id,
+                    espn_game.status,
+                    espn_game.provider_status,
                 )
-                raise
+                return espn_game
+            log.info(
+                'espn_legacy_no_match game_external_id=%s league=%s home=%s away=%s',
+                fallback_ctx['game_external_id'],
+                fallback_ctx['league_external_id'],
+                fallback_ctx['home_name'],
+                fallback_ctx['away_name'],
+            )
+            raise SourceError('fixture_unavailable')
+        api_football_keys = api_football_keys_from_settings(settings)
         return call_with_api_football_keys(api_football_keys, lambda k: fetch_schedule(provider, k, start, client))
     secret = settings.balldontlie_key
     key = secret.get_secret_value() if secret else ''

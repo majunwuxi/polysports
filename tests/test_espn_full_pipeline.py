@@ -163,10 +163,7 @@ def test_process_pending_binding_uses_espn_for_football(monkeypatch, mode):
     with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=_espn_scoreboard_json()))) as client:
         assert result_binding.process_pending_binding(None, settings, client)
 
-    if mode in ('missing_key', 'already_espn'):
-        assert api_football_calls == []
-    else:
-        assert api_football_calls == [1]
+    assert api_football_calls == []
 
     assert request.provider == 'espn_football'
     assert request.state == 'needs_review'
@@ -341,3 +338,38 @@ def test_find_espn_football_candidates_early_utc_mls_checks_previous_day():
         assert len(queried_dates) == 2
 
     espn_football.clear_espn_scoreboard_cache()
+
+
+def test_request_binding_uses_espn_for_football_and_balldontlie_for_nba(monkeypatch):
+    inserted = []
+
+    class _FakeInsert:
+        def __init__(self, model):
+            self.model = model
+            self.vals = {}
+
+        def values(self, **kwargs):
+            self.vals = kwargs
+            return self
+
+        def on_conflict_do_nothing(self, **kwargs):
+            return self
+
+    games = {
+        'f1': S(id='f1', provider='polymarket', sport='football'),
+        'n1': S(id='n1', provider='polymarket', sport='nba'),
+    }
+
+    class _Db:
+        def get(self, model, ident):
+            return games.get(ident)
+
+        def execute(self, stmt):
+            inserted.append(stmt.vals)
+
+    monkeypatch.setattr(result_binding, 'insert', _FakeInsert)
+    monkeypatch.setattr(result_binding, 'watch_game', lambda db, gid: None)
+
+    result_binding.request_binding_for_accepted_order(_Db(), 'f1')
+    result_binding.request_binding_for_accepted_order(_Db(), 'n1')
+    assert [row['provider'] for row in inserted] == ['espn_football', 'balldontlie']

@@ -500,9 +500,7 @@ onActivated(() => {
           <h2>服务配置状态</h2>
           <div v-if="system?.configuration" class="sys-kv-list">
             <p>
-              足球赛程来源：Polymarket（无需密钥） · API-Football 赛果绑定密钥：<strong>{{
-                system.configuration.football_key_configured ? '已配置' : '未配置'
-              }}</strong>
+              足球赛程来源：Polymarket（无需密钥） · 赛果数据源：<strong>ESPN（无需密钥）</strong>
             </p>
             <p>
               NBA 赛程来源：Polymarket · BallDontLie 赛果绑定密钥：<strong>{{
