@@ -124,6 +124,7 @@ def test_football_directory_backfilled_teams_share_polymarket_aliases():
         'Bayern Munich':'FC Bayern München', 'Inter Milan':'FC Internazionale Milano',
         'Internazionale':'FC Internazionale Milano',
         'Hamburg SV':'Hamburger SV', 'Mainz':'1. FSV Mainz 05', 'FC Cologne':'1. FC Köln',
+        'Deportivo':'RC Deportivo A Coruña',
     }
     for api_name,polymarket_name in pairs.items():
         assert football_name_variants(api_name)==football_name_variants(polymarket_name), api_name
