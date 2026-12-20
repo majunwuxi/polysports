@@ -271,6 +271,17 @@ def prefetch_intents(db, intents):
         watch.game_id: watch
         for watch in db.scalars(select(WatchedGame).where(WatchedGame.game_id.in_(game_ids)))
     }
+    watch_ids = {watch.id for watch in watches.values()}
+    jobs = (
+        {
+            job.watched_game_id: job
+            for job in db.scalars(
+                select(Job).where(Job.watched_game_id.in_(watch_ids), Job.kind == 'result_poll')
+            )
+        }
+        if watch_ids
+        else {}
+    )
     observations = dict(db.execute(fill_observation_query().where(
         TradeStateEvent.intent_id.in_([intent.id for intent in intents])
     )).all())
@@ -278,6 +289,7 @@ def prefetch_intents(db, intents):
     for intent in intents:
         link = links.get(intent.market_link_id)
         game = games.get(intent.game_id)
+        watch = watches.get(intent.game_id)
         result[intent.id] = {
             'game': game,
             'link': link,
@@ -286,7 +298,8 @@ def prefetch_intents(db, intents):
             'home': teams.get(game.home_team_id) if game else None,
             'away': teams.get(game.away_team_id) if game else None,
             'binding': bindings.get(intent.game_id),
-            'watch': watches.get(intent.game_id),
+            'watch': watch,
+            'job': jobs.get(watch.id) if watch else None,
             'first_fill_observed_at': observations.get(intent.id),
         }
     return result
@@ -333,6 +346,7 @@ def as_data(intent, db=None, fills=None, related=None):
             away = related.get('away')
             binding = related.get('binding')
             watch = related.get('watch')
+            job = related.get('job')
             observed = related.get('first_fill_observed_at')
             finished = game.status == 'finished'
             verified = bool(
@@ -351,6 +365,11 @@ def as_data(intent, db=None, fills=None, related=None):
             away = db.get(Team, game.away_team_id)
             finished, verified = game_result_state(db, game)
             watch = db.scalar(select(WatchedGame).where(WatchedGame.game_id == game.id))
+            job = (
+                db.scalar(select(Job).where(Job.watched_game_id == watch.id, Job.kind == 'result_poll'))
+                if watch
+                else None
+            )
             observation = db.execute(fill_observation_query().where(TradeStateEvent.intent_id == intent.id)).first()
             observed = observation[1] if observation else None
         blocked, reason = close_decision(score_verified=verified, accepting_orders=market.accepting_orders)
@@ -372,8 +391,10 @@ def as_data(intent, db=None, fills=None, related=None):
             {
                 'home': home.name_zh or home.source_name,
                 'away': away.name_zh or away.source_name,
+                'sport': game.sport,
                 'starts_at': game.starts_at.isoformat(),
                 'first_poll_at': watch.first_due_at.isoformat() if watch else None,
+                'next_poll_at': job.due_at.isoformat() if job and job.status == 'pending' else None,
                 'first_fill_observed_at': observed.isoformat() if observed else None,
                 'market_question': market.question,
                 'outcome_label': outcome.label,

@@ -6,6 +6,105 @@ import AppSidebar from '../components/AppSidebar.vue'
 import AppTopbar from '../components/AppTopbar.vue'
 import {api} from '../api'
 import {formatDateTimeSeconds} from '../utils/format'
+import {renderTradePagesToPngs, type RenderedTradePng} from '../utils/tradeImageExport'
+
+function todayUtc8(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || ''
+  return `${get('year')}-${get('month')}-${get('day')}`
+}
+
+const imageDate = ref(todayUtc8())
+const imageKind = ref<'' | 'single' | 'combo'>('')
+const imageWallet = ref('')
+const imageBusy = ref(false)
+const imageMessage = ref('')
+const imagePreviews = ref<RenderedTradePng[]>([])
+const imageTotalOrders = ref(0)
+const imageTotalLegs = ref(0)
+
+async function fetchAllTradesForDate(dateStr: string, kindFilter: string, walletFilter: string) {
+  const startDate = new Date(`${dateStr}T00:00:00+08:00`)
+  if (Number.isNaN(startDate.getTime())) {
+    throw new Error('请选择有效的导出日期。')
+  }
+  const endDate = new Date(startDate.getTime() + 86_400_000)
+  const items: any[] = []
+  const seen = new Set<string>()
+  let cursor: string | null = null
+  do {
+    const p = new URLSearchParams({
+      from: startDate.toISOString(),
+      to: endDate.toISOString(),
+      limit: '100',
+    })
+    if (kindFilter) p.set('kind', kindFilter)
+    if (walletFilter) p.set('wallet_id', walletFilter)
+    if (cursor) p.set('cursor', cursor)
+    const data = await api('/history/trades?' + p.toString())
+    items.push(...(data.items || []))
+    cursor = data.next_cursor || null
+    if (cursor) {
+      if (seen.has(cursor)) throw new Error('分页游标重复，请重试。')
+      seen.add(cursor)
+    }
+  } while (cursor)
+  return items
+}
+
+async function generateTradeImages() {
+  if (!imageDate.value) {
+    imageMessage.value = '请先选择要导出的日期。'
+    return
+  }
+  imageBusy.value = true
+  imageMessage.value = ''
+  imagePreviews.value = []
+  imageTotalOrders.value = 0
+  imageTotalLegs.value = 0
+  try {
+    const rows = await fetchAllTradesForDate(imageDate.value, imageKind.value, imageWallet.value)
+    if (!rows.length) {
+      imageMessage.value = `${imageDate.value}（UTC+8）暂无符合条件的下单记录。`
+      return
+    }
+    const kindLabel = imageKind.value === 'single' ? '仅单场单关' : imageKind.value === 'combo' ? '仅组合串关' : '全部类型'
+    const walletLabel = imageWallet.value ? wallets.value.find((w) => w.id === imageWallet.value)?.label || '指定钱包' : ''
+    const filterLabel = walletLabel ? `${kindLabel} · ${walletLabel}` : kindLabel
+    const rendered = renderTradePagesToPngs(rows, { date: imageDate.value, filterLabel })
+    imagePreviews.value = rendered
+    imageTotalOrders.value = rows.length
+    imageTotalLegs.value = rendered.reduce((sum, r) => sum + r.page.legCount, 0)
+    imageMessage.value = `已生成 ${rendered.length} 张图片：共 ${rows.length} 笔订单、${imageTotalLegs.value} 场比赛/单关记录（组合不拆分，每图尽可能不少于 8 场）。`
+  } catch (e) {
+    imageMessage.value = e instanceof Error ? e.message : '生成图片失败，请重试。'
+  } finally {
+    imageBusy.value = false
+  }
+}
+
+function downloadOneImage(item: RenderedTradePng) {
+  const link = document.createElement('a')
+  link.href = item.dataUrl
+  link.download = item.filename
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+}
+
+async function downloadAllImages() {
+  for (let i = 0; i < imagePreviews.value.length; i += 1) {
+    downloadOneImage(imagePreviews.value[i])
+    if (i < imagePreviews.value.length - 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 180))
+    }
+  }
+}
 const applied=ref<{games:string,trades:string,ou45:string}|null>(null)
 const menuOpen=ref(false),sport=ref(''),start=ref(''),end=ref(''),wallet=ref(''),kind=ref(''),gameStatus=ref(''),tradeState=ref(''),slotHour=ref(''),wallets=ref<any[]>([]),games=ref<any[]>([]),trades=ref<any[]>([]),ou45=ref<any[]>([]),statistics=ref<any>(null),gameCursor=ref<string|null>(null),tradeCursor=ref<string|null>(null),ou45Cursor=ref<string|null>(null),message=ref(''),loading=ref(false),loaded=ref(false)
 const pct=(value:string|null|undefined)=>value==null?'未知':(Number(value)*100).toFixed(1)+'%'
@@ -84,6 +183,57 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
           <div><dt>已实现收益</dt><dd>{{ statistics.realized_pnl ?? '未知' }}</dd></div>
         </dl>
         <p>{{ statistics.scope }}</p>
+      </section>
+      <section class="welcome-card image-export-card">
+        <div class="image-export-head">
+          <div>
+            <h2>每日下单记录图片导出</h2>
+            <p class="image-export-desc">导出指定日期（UTC+8）的高清下单海报。单场单关每图最少 8 场；组合交易按顺序排列、整组不拆分，并保持每图最少 8 条单关记录（当天不足 8 条时合并为一图）。包含下单时间、金额、份额、对阵队伍、下注选项、开赛时间及预定查果时间。</p>
+          </div>
+        </div>
+        <form class="image-export-form" @submit.prevent="generateTradeImages">
+          <label>导出日期（UTC+8） <input v-model="imageDate" type="date" required></label>
+          <label>
+            交易类型
+            <select v-model="imageKind">
+              <option value="">全部</option>
+              <option value="single">仅单场</option>
+              <option value="combo">仅组合</option>
+            </select>
+          </label>
+          <label>
+            钱包
+            <select v-model="imageWallet">
+              <option value="">全部</option>
+              <option v-for="w in wallets" :key="w.id" :value="w.id">{{ w.label }}</option>
+            </select>
+          </label>
+          <div class="image-export-actions">
+            <button type="submit" class="image-btn-primary" :disabled="imageBusy">
+              {{ imageBusy ? '正在生成…' : '生成预览图片' }}
+            </button>
+            <button
+              type="button"
+              class="image-btn-secondary"
+              :disabled="!imagePreviews.length || imageBusy"
+              @click="downloadAllImages"
+            >
+              下载全部图片（{{ imagePreviews.length }}）
+            </button>
+          </div>
+        </form>
+        <p role="status" class="image-export-status">{{ imageMessage }}</p>
+        <div v-if="imagePreviews.length" class="image-preview-grid">
+          <figure v-for="item in imagePreviews" :key="item.filename" class="image-preview-item">
+            <figcaption class="image-preview-meta">
+              <span>第 {{ item.page.pageIndex }} / {{ item.page.pageCount }} 张 · {{ item.page.trades.length }} 笔订单 · {{ item.page.legCount }} 场</span>
+              <button type="button" class="text-button" @click="downloadOneImage(item)">下载第 {{ item.page.pageIndex }} 张</button>
+            </figcaption>
+            <div class="image-preview-frame">
+              <img :src="item.dataUrl" :alt="`下单记录导出 第 ${item.page.pageIndex} 张`" />
+            </div>
+          </figure>
+        </div>
       </section>
       <div class="history-records">
         <section class="welcome-card">
@@ -171,5 +321,121 @@ dd { margin: 6px 0 0; font: 600 26px/1.2 Georgia, serif; font-variant-numeric: t
 }
 @media (max-width: 1100px) {
   .history-records { grid-template-columns: 1fr; }
+}
+.image-export-card {
+  border-color: #d6e4dc;
+  background: linear-gradient(180deg, #ffffff 0%, #fafdfb 100%);
+}
+.image-export-desc {
+  margin: -10px 0 18px;
+  color: #557065;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.image-export-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: 14px;
+  align-items: end;
+}
+.image-export-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.image-btn-primary,
+.image-btn-secondary {
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 9px;
+  font-size: 13.5px;
+  font-weight: 700;
+  border: 0;
+  white-space: nowrap;
+  transition: filter 0.15s ease, opacity 0.15s ease;
+}
+.image-btn-primary {
+  background: #1c6b50;
+  color: #ffffff;
+}
+.image-btn-secondary {
+  background: #eaf3ee;
+  color: #1c5c46;
+}
+.image-btn-primary:hover:not(:disabled),
+.image-btn-secondary:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+.image-btn-primary:disabled,
+.image-btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.image-export-status {
+  margin: 12px 0 0;
+  min-height: 18px;
+  font-size: 13px;
+  color: #2f5e4d;
+}
+.image-export-status:empty {
+  display: none;
+}
+.image-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 18px;
+  margin-top: 18px;
+}
+.image-preview-item {
+  margin: 0;
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: #f3f7f4;
+  border: 1px solid #dce8e0;
+}
+.image-preview-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #2a4d3f;
+}
+.image-preview-meta .text-button {
+  margin: 0 !important;
+  padding: 5px 12px !important;
+  font-size: 12px;
+}
+.image-preview-frame {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #d5e3da;
+  background: #edf3ef;
+}
+.image-preview-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+@media (max-width: 1000px) {
+  .image-export-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .image-export-actions {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 480px) {
+  .image-export-form {
+    grid-template-columns: 1fr;
+  }
+  .image-btn-primary,
+  .image-btn-secondary {
+    flex: 1;
+  }
 }
 </style>
