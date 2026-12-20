@@ -107,8 +107,57 @@ const compareTotals = (a: { market: Market }, b: { market: Market }) => {
   return left - right || String(a.market.id).localeCompare(String(b.market.id))
 }
 
+const SPREAD_QUESTION_RE =
+  /^(?:spread|handicap)\s*[:：-]\s*(.+?)\s*(?:\(\s*([+-]\d+(?:\.\d+)?)\s*\)|([+-]\d+(?:\.\d+)?))$/i
+
+const formatSignedLine = (line: number) => (line > 0 ? `+${line}` : `${line === 0 ? 0 : line}`)
+
+const marketTitle = (market: Market) => {
+  if (market.type === 'spreads') {
+    return market.question || market.group || '市场'
+  }
+  return market.group || market.question || '市场'
+}
+
+const normalizeTeamText = (value: string) =>
+  value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+
+const outcomeDisplayLabel = (market: Market, outcome: Outcome) => {
+  const raw = outcome.label.trim()
+  if (market.type !== 'spreads' || market.outcomes.length !== 2 || /[+-]\d+(?:\.\d+)?$/.test(raw)) {
+    return outcome.label
+  }
+  const title = marketTitle(market)
+  const match = SPREAD_QUESTION_RE.exec(title.trim())
+  if (!match) return outcome.label
+  const line = Number.parseFloat(match[2] || match[3])
+  if (!Number.isFinite(line)) return outcome.label
+  const spreadTeam = normalizeTeamText(match[1])
+  if (!spreadTeam) return outcome.label
+
+  const normalizedOutcomes = market.outcomes.map(item => normalizeTeamText(item.label))
+  if (normalizedOutcomes[0] === normalizedOutcomes[1]) return outcome.label
+  let favoriteIdx = normalizedOutcomes.findIndex(name => name === spreadTeam)
+  if (favoriteIdx === -1) {
+    const partialMatches = normalizedOutcomes
+      .map((name, idx) => ({ name, idx }))
+      .filter(({ name }) => name && (spreadTeam.includes(name) || name.includes(spreadTeam)))
+    if (partialMatches.length === 1) favoriteIdx = partialMatches[0].idx
+  }
+  if (favoriteIdx === -1) return outcome.label
+
+  const currentNorm = normalizeTeamText(outcome.label)
+  const isFavorite = currentNorm === normalizedOutcomes[favoriteIdx]
+  const applied = isFavorite ? line : -line
+  return `${outcome.label} ${formatSignedLine(applied)}`
+}
+
 const spreadSortKey = (market: Market) => {
-  const primaryText = String(market.group || market.question || '')
+  const primaryText = String(marketTitle(market) || '')
   const primaryMatch = primaryText.match(/-?\d+(?:\.\d+)?/)
   const fallbackText = String(market.outcomes?.[0]?.label || '')
   const match = primaryMatch || fallbackText.match(/-?\d+(?:\.\d+)?/)
@@ -163,7 +212,7 @@ function marketGroupsForGame(game: QuickComboGame) {
 }
 
 function legLabel(game: QuickComboGame, market: Market, outcome: Outcome) {
-  return `${teamName(game.home_team)} 对 ${teamName(game.away_team)} · ${market.group || market.question || '市场'} · ${outcome.label}`
+  return `${teamName(game.home_team)} 对 ${teamName(game.away_team)} · ${marketTitle(market)} · ${outcomeDisplayLabel(market, outcome)}`
 }
 
 const selectedLabels = computed(() => new Set(comboDraft.value.map(leg => leg.label)))
@@ -554,7 +603,7 @@ onDeactivated(() => {
               <h3>{{ group.label }}</h3>
               <div class="quick-combo-markets">
                 <div v-for="entry in group.items" :key="entry.market.id" class="market-tile quick-combo-market">
-                  <h4>{{ entry.market.group || entry.market.question || '市场' }}</h4>
+                  <h4>{{ marketTitle(entry.market) }}</h4>
                   <div class="outcome-list quick-combo-outcomes">
                     <button
                       v-for="(outcome, idx) in entry.market.outcomes"
@@ -570,7 +619,7 @@ onDeactivated(() => {
                       :disabled="mappingBusy"
                       @click="addComboOutcome(game, entry.event, entry.market, outcome, idx)"
                     >
-                      <span>{{ outcome.label }}</span>
+                      <span>{{ outcomeDisplayLabel(entry.market, outcome) }}</span>
                       <b>{{ formatPrice(outcome.price) }}</b>
                     </button>
                   </div>

@@ -589,4 +589,116 @@ describe('快速组合时间窗与页面交互', () => {
 
     view.unmount()
   })
+
+  it('NBA 让球 group 仅写 Spread -5.5 时优先使用 question 明确让分方，并在选项与组合单中标明正负让分', async () => {
+    let preparePayload: Record<string, unknown> | null = null
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/v1/quick-combo/games?sport=football')) {
+        return Promise.resolve(json({ observed_at: '2026-12-20T00:00:00Z', items: [], failed_count: 0 }))
+      }
+      if (url.startsWith('/api/v1/quick-combo/games?sport=nba')) {
+        return Promise.resolve(
+          json({
+            observed_at: '2026-12-20T00:00:00Z',
+            failed_count: 0,
+            items: [
+              {
+                id: 'g-nba-mavs-bulls',
+                provider: 'polymarket',
+                sport: 'nba',
+                starts_at: '2026-12-20T01:00:00Z',
+                status: 'scheduled',
+                home_team: team('Mavericks', '达拉斯独行侠'),
+                away_team: team('Bulls', '芝加哥公牛'),
+                league: { name: 'NBA' },
+                events: [
+                  {
+                    id: 'ev-nba-mb',
+                    title: 'Mavericks vs. Bulls',
+                    slug: 'mavericks-bulls',
+                    markets: [
+                      {
+                        id: 'm-mavs-55',
+                        group: 'Spread -5.5',
+                        question: 'Spread: Mavericks (-5.5)',
+                        type: 'spreads',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [
+                          { label: 'Mavericks', price: '0.495' },
+                          { label: 'Bulls', price: '0.505' },
+                        ],
+                      },
+                      {
+                        id: 'm-bulls-55',
+                        group: 'Spread -5.5',
+                        question: 'Spread: Bulls (-5.5)',
+                        type: 'spreads',
+                        closed: false,
+                        accepting_orders: true,
+                        outcomes: [
+                          { label: 'Bulls', price: '0.22' },
+                          { label: 'Mavericks', price: '0.78' },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      }
+      if (url === '/api/v1/games/g-nba-mavs-bulls/prepare-selection' && init?.method === 'POST') {
+        preparePayload = JSON.parse(String(init.body || '{}'))
+        return Promise.resolve(json({ market_link_id: 'link-mavs-55', outcome_id: 'out-mavs-55' }))
+      }
+      if (url === '/api/v1/combo-legs/link-mavs-55/out-mavs-55') {
+        return Promise.resolve(json({ accepting_orders: true }))
+      }
+      return Promise.resolve(json({}))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = mount(QuickCombo, { global: { plugins: [router] } })
+    await flushPromises()
+
+    const nbaBtn = view.findAll('button.quick-combo-tab').find(b => b.text() === 'NBA')!
+    await nbaBtn.trigger('click')
+    await flushPromises()
+
+    // 标题必须展示带队名的 question，且按让分方分组排序
+    const titles = view.findAll('.quick-combo-market h4').map(el => el.text())
+    expect(titles).toEqual(['Spread: Bulls (-5.5)', 'Spread: Mavericks (-5.5)'])
+
+    // 按钮明确标出 -5.5 与 +5.5
+    const buttons = view.findAll('button.quick-combo-outcome')
+    expect(buttons.map(b => b.find('span').text())).toEqual([
+      'Bulls -5.5',
+      'Mavericks +5.5',
+      'Mavericks -5.5',
+      'Bulls +5.5',
+    ])
+
+    // 点击 Mavericks -5.5：后端仍发送原始 outcome_label "Mavericks"，草稿与高亮不与 Mavericks +5.5 混淆
+    const mavsMinusBtn = buttons[2]
+    const mavsPlusBtn = buttons[1]
+    await mavsMinusBtn.trigger('click')
+    await flushPromises()
+
+    expect(preparePayload).toEqual({
+      event_id: 'ev-nba-mb',
+      market_id: 'm-mavs-55',
+      outcome_index: 0,
+      outcome_label: 'Mavericks',
+    })
+    expect(mavsMinusBtn.classes()).toContain('is-selected')
+    expect(mavsPlusBtn.classes()).not.toContain('is-selected')
+    expect(view.find('.combo-tray').text()).toContain('参考价 49.5%（仅供参考）')
+
+    const saved = JSON.parse(localStorage.getItem('polysports_combo_legs') || '[]')
+    expect(saved[0].label).toBe('达拉斯独行侠 对 芝加哥公牛 · Spread: Mavericks (-5.5) · Mavericks -5.5')
+
+    view.unmount()
+  })
 })
