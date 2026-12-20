@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {onActivated,onMounted,ref} from 'vue'
+import {onActivated,onMounted,ref,watch} from 'vue'
 import { useSignOut } from '../composables/useSignOut'
 import {session} from '../auth'
 import AppSidebar from '../components/AppSidebar.vue'
@@ -20,6 +20,7 @@ function todayUtc8(): string {
 }
 
 const imageDate = ref(todayUtc8())
+const imageSport = ref<'' | 'football' | 'nba'>('')
 const imageKind = ref<'' | 'single' | 'combo'>('')
 const imageWallet = ref('')
 const imageBusy = ref(false)
@@ -28,7 +29,7 @@ const imagePreviews = ref<RenderedTradePng[]>([])
 const imageTotalOrders = ref(0)
 const imageTotalLegs = ref(0)
 
-async function fetchAllTradesForDate(dateStr: string, kindFilter: string, walletFilter: string) {
+async function fetchAllTradesForDate(dateStr: string, sportFilter: string, kindFilter: string, walletFilter: string) {
   const startDate = new Date(`${dateStr}T00:00:00+08:00`)
   if (Number.isNaN(startDate.getTime())) {
     throw new Error('请选择有效的导出日期。')
@@ -43,6 +44,7 @@ async function fetchAllTradesForDate(dateStr: string, kindFilter: string, wallet
       to: endDate.toISOString(),
       limit: '100',
     })
+    if (sportFilter) p.set('sport', sportFilter)
     if (kindFilter) p.set('kind', kindFilter)
     if (walletFilter) p.set('wallet_id', walletFilter)
     if (cursor) p.set('cursor', cursor)
@@ -68,14 +70,15 @@ async function generateTradeImages() {
   imageTotalOrders.value = 0
   imageTotalLegs.value = 0
   try {
-    const rows = await fetchAllTradesForDate(imageDate.value, imageKind.value, imageWallet.value)
+    const rows = await fetchAllTradesForDate(imageDate.value, imageSport.value, imageKind.value, imageWallet.value)
     if (!rows.length) {
       imageMessage.value = `${imageDate.value}（UTC+8）暂无符合条件的下单记录。`
       return
     }
+    const sportLabel = imageSport.value === 'football' ? '足球' : imageSport.value === 'nba' ? 'NBA' : '全部运动'
     const kindLabel = imageKind.value === 'single' ? '仅单场单关' : imageKind.value === 'combo' ? '仅组合串关' : '全部类型'
     const walletLabel = imageWallet.value ? wallets.value.find((w) => w.id === imageWallet.value)?.label || '指定钱包' : ''
-    const filterLabel = walletLabel ? `${kindLabel} · ${walletLabel}` : kindLabel
+    const filterLabel = [sportLabel, kindLabel, walletLabel].filter(Boolean).join(' · ')
     const rendered = renderTradePagesToPngs(rows, { date: imageDate.value, filterLabel })
     imagePreviews.value = rendered
     imageTotalOrders.value = rows.length
@@ -107,6 +110,10 @@ async function downloadAllImages() {
 }
 const applied=ref<{games:string,trades:string,ou45:string}|null>(null)
 const menuOpen=ref(false),sport=ref(''),start=ref(''),end=ref(''),wallet=ref(''),kind=ref(''),gameStatus=ref(''),tradeState=ref(''),slotHour=ref(''),wallets=ref<any[]>([]),games=ref<any[]>([]),trades=ref<any[]>([]),ou45=ref<any[]>([]),statistics=ref<any>(null),gameCursor=ref<string|null>(null),tradeCursor=ref<string|null>(null),ou45Cursor=ref<string|null>(null),message=ref(''),loading=ref(false),loaded=ref(false)
+watch(sport, (v) => { imageSport.value = v as '' | 'football' | 'nba' })
+watch(kind, (v) => { imageKind.value = v as '' | 'single' | 'combo' })
+watch(wallet, (v) => { imageWallet.value = v })
+watch(start, (v) => { if (v) imageDate.value = v })
 const pct=(value:string|null|undefined)=>value==null?'未知':(Number(value)*100).toFixed(1)+'%'
 function params(target:'games'|'trades'|'statistics'|'ou45'){const p=new URLSearchParams();if(target!=='ou45'&&sport.value)p.set('sport',sport.value);if(start.value)p.set('from',new Date(start.value+'T00:00:00+08:00').toISOString());if(end.value)p.set('to',new Date(end.value+'T00:00:00+08:00').toISOString());if(target==='ou45'){if(slotHour.value)p.set('slot_hour',slotHour.value);return p}if(target!=='trades'&&gameStatus.value)p.set('status',gameStatus.value);if(target!=='games'){if(wallet.value)p.set('wallet_id',wallet.value);if(kind.value)p.set('kind',kind.value);if(tradeState.value)p.set('state',tradeState.value)}return p}
 let historyLoadRevision=0
@@ -193,6 +200,14 @@ onActivated(()=>{if(!activated){activated=true;return}void load()})
         </div>
         <form class="image-export-form" @submit.prevent="generateTradeImages">
           <label>导出日期（UTC+8） <input v-model="imageDate" type="date" required></label>
+          <label>
+            运动
+            <select v-model="imageSport">
+              <option value="">全部</option>
+              <option value="football">足球</option>
+              <option value="nba">NBA</option>
+            </select>
+          </label>
           <label>
             交易类型
             <select v-model="imageKind">
@@ -334,12 +349,14 @@ dd { margin: 6px 0 0; font: 600 26px/1.2 Georgia, serif; font-variant-numeric: t
 }
 .image-export-form {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   align-items: end;
 }
 .image-export-actions {
+  grid-column: 1 / -1;
   display: flex;
+  justify-content: flex-end;
   gap: 10px;
   flex-wrap: wrap;
 }
