@@ -444,7 +444,7 @@ onActivated(() => {
         <section class="welcome-card detail sys-card">
           <h2>交易限额</h2>
           <p class="sys-desc">
-            单场和组合共用每个钱包的买入额度。单笔上限按可用余额比例计算，最低按所填金额计算，最高为可用余额；时段总额上限按北京时间分为 12:00~23:59 与 00:00~11:59 分别统计。
+            单场和组合共用每个钱包的买入额度。单笔余额比例仅用于自动计算下单建议金额（最低按所填金额计算，最高为可用余额），不做下单限额拦截；时段总额上限按北京时间分为 12:00~23:59 与 00:00~11:59 分别统计并强制限制。
           </p>
           <form v-if="limitsReady" class="sys-form" @submit.prevent="saveLimits">
             <div class="trade-limit-grid">

@@ -701,8 +701,8 @@ onUnmounted(() => {
               class="combo-limits-box"
             >
               <p v-if="comboLimits?.order_limit_percent">
-                单笔上限为可用余额的 <strong>{{ comboLimits.order_limit_percent }}%</strong>，最低按
-                <strong>{{ comboLimits.order_limit_floor_usd }} pUSD</strong> 计算。
+                单笔建议金额按可用余额的 <strong>{{ comboLimits.order_limit_percent }}%</strong> 计算，最低按
+                <strong>{{ comboLimits.order_limit_floor_usd }} pUSD</strong> 计算（仅用于自动计算，不限制下单金额）。
               </p>
               <p v-if="comboLimits?.remaining_daily_usd != null" class="combo-daily-left">
                 <span>{{ comboLimits.period_label ? `本时段（${comboLimits.period_label}）买入剩额` : '今日买入剩额' }}</span>

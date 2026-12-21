@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal
 
 from sqlalchemy import text
 
@@ -72,25 +72,8 @@ def limit_snapshot(db, settings, wallet_id, now=None):
 
 
 def check_buy_limit(settings, amount, available):
-    percent = settings.order_limit_percent
-    if percent is None:
-        return
-    if available is None:
-        raise TradingError('balance_unavailable', '无法读取可用余额，不能校验单笔上限')
-    try:
-        balance = Decimal(str(available))
-    except InvalidOperation as exc:
-        raise TradingError('balance_unavailable', '可用余额无效，不能校验单笔上限') from exc
-    if not balance.is_finite() or balance < 0:
-        raise TradingError('balance_unavailable', '可用余额无效，不能校验单笔上限')
-    with localcontext() as ctx:
-        ctx.prec = 80
-        ceiling = min(balance, max(settings.order_limit_floor_usd, balance * percent / 100))
-    if amount > ceiling:
-        formatted = format(ceiling, 'f')
-        if '.' in formatted:
-            formatted = formatted.rstrip('0').rstrip('.')
-        raise TradingError('order_limit_exceeded', f'超过单笔买入上限 {formatted} pUSD')
+    """单笔余额比例仅用于前端自动计算建议下单金额，不做下单限额拦截。"""
+    return None
 
 
 def reserve_buy_budget(db, defaults, wallet_id, order_id, amount, available, now=None):

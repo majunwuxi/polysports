@@ -9,18 +9,16 @@ from backend.risk_limits import TZ_UTC8, check_buy_limit, effective_period_limit
 from backend.trading_gateway import TradingError
 
 
-@pytest.mark.parametrize(('balance', 'allowed'), [('100', '6'), ('10', '1'), ('0.5', '0.5')])
-def test_percent_floor_is_capped_at_available_balance(balance, allowed):
+@pytest.mark.parametrize(('balance', 'amount'), [('100', '50'), ('10', '5'), ('0.5', '10')])
+def test_order_limit_percent_does_not_block_buy_amount(balance, amount):
     settings = SimpleNamespace(order_limit_percent=Decimal('6'), order_limit_floor_usd=Decimal('1'))
-    check_buy_limit(settings, Decimal(allowed), balance)
-    with pytest.raises(TradingError, match='超过单笔买入上限'):
-        check_buy_limit(settings, Decimal(allowed) + Decimal('0.000001'), balance)
+    assert check_buy_limit(settings, Decimal(amount), balance) is None
 
 
-def test_enabled_limit_fails_closed_for_missing_balance():
+@pytest.mark.parametrize('available', [None, 'not-a-number', '-1'])
+def test_order_limit_percent_does_not_fail_for_missing_or_invalid_balance(available):
     settings = SimpleNamespace(order_limit_percent=Decimal('6'), order_limit_floor_usd=Decimal('1'))
-    with pytest.raises(TradingError, match='无法读取可用余额'):
-        check_buy_limit(settings, Decimal('1'), None)
+    assert check_buy_limit(settings, Decimal('10'), available) is None
 
 
 def test_period_window_splits_beijing_day_at_noon_and_midnight():

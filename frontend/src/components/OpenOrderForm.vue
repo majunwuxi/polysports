@@ -105,7 +105,7 @@ const formatShares=(value:number)=>value.toLocaleString('zh-CN',{maximumFraction
         <span v-if="executionEstimate.remaining>0"> · 预计剩余挂单 {{ formatShares(executionEstimate.remaining) }} 份</span>
       </p>
       <p v-if="side==='BUY' && tradingLimits?.order_limit_percent">
-        单笔买入上限为可用余额的 {{ tradingLimits.order_limit_percent }}%，最低按 {{ tradingLimits.order_limit_floor_usd }} pUSD 计算，以实际可用余额为限。
+        单笔建议金额按可用余额的 {{ tradingLimits.order_limit_percent }}% 计算，最低按 {{ tradingLimits.order_limit_floor_usd }} pUSD 计算，以实际可用余额为限（仅用于自动计算，不限制下单金额）。
       </p>
       <p v-if="side==='BUY' && tradingLimits?.remaining_daily_usd!=null">
         {{ tradingLimits.period_label ? `当前时段（${tradingLimits.period_label}）买入剩额` : '今日买入剩额' }} {{ trimDecimal(tradingLimits.remaining_daily_usd) }} pUSD
