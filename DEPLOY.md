@@ -67,7 +67,9 @@ sudoedit /etc/polysports/polysports.env
 - `POLYSPORTS_AUTH_SECRET` 为独立生成、至少 32 字节的随机值；例如可通过 `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'` 生成后安全填写。
 - 赛程同步不依赖第三方赛事密钥；仅在需要订单成交后的赛果绑定与比分核验时设置 `POLYSPORTS_API_FOOTBALL_KEY` 和 `POLYSPORTS_BALLDONTLIE_KEY`。另按需设置钱包凭据 `POLYSPORTS_WALLETS` 与 `POLYSPORTS_WALLET_CREDENTIALS`。配置说明请见 [README.md](README.md) 与 [.env.example](.env.example)；包含 JSON 的 `.env` 值可用单引号包裹，文件必须为 UTF-8。Combo 使用官方 Requester Gateway，不需要 Builder 凭据，且默认关闭；真实启用条件见 README。
 - 已结算仓位赎回默认关闭。确认钱包已具备 Router/Adapter 的 ERC-1155 operator 授权、Polygon RPC 可访问，且智能钱包已配置完整 Builder 凭据或 `relayer_api_key` + `relayer_api_key_address` 后，才设置 `POLYSPORTS_REDEEM_EXECUTION_ENABLED=true`。系统不会自动授权、部署钱包或重发结果未知的赎回请求。
-- 可选买入限额：`POLYSPORTS_ORDER_LIMIT_PERCENT`（单笔按可用余额百分比封顶，>0 且 ≤100）、`POLYSPORTS_ORDER_LIMIT_FLOOR_USD`（最低上限，默认 1）、`POLYSPORTS_MAX_DAILY_USD`（每个钱包每日买入总额）。单场与组合共用日额度，按 UTC+8 午夜重置；留空表示不启用对应限制。
+- **可选单笔买入建议金额（不拦截下单）**：`POLYSPORTS_ORDER_LIMIT_PERCENT` 按可用余额的百分比计算建议金额（取值 >0 且 ≤100，未设置则关闭此建议）；`POLYSPORTS_ORDER_LIMIT_FLOOR_USD` 是建议金额的计算下限（默认 1 pUSD），计算结果不超过可用余额。这两个参数不是单笔买入硬限额。
+- **可选每钱包买入时段上限（服务端强制执行）**：`POLYSPORTS_MAX_MORNING_USD` 对应北京时间 00:00–11:59，`POLYSPORTS_MAX_AFTERNOON_USD` 对应 12:00–23:59，单位为 pUSD。两个时段独立计额，单场与组合共用同一钱包在当前时段的额度；买入金额超过该时段剩余额度时会被拒绝。
+- **旧版兼容**：仅当两个时段上限都未设置时，`POLYSPORTS_MAX_DAILY_USD` 才作为每个时段各自的默认上限，不是全天合计限额。若只设置一个时段上限，另一时段不受此项额度限制，不会回退到旧值。
 - 可选只读 Agent：`POLYSPORTS_AGENT_READ_TOKEN`（至少 32 字符）。仅当需要 MCP/Codex 读取项目赛事、钱包余额和限额时设置；令牌校验失败会按来源 IP 限流并记录结构化日志。修改后重启 API 生效。
 
 确认该文件为 `root:root`、权限 `0600`。生产服务通过 systemd `LoadCredential` 读取副本，密钥不通过 systemd `EnvironmentFile` 注入；设置了 systemd 凭据目录时，应用只读取凭据文件，不从环境变量或项目目录的 `.env` 回退。请单独安全备份该配置与密钥；数据库备份不包含它们。
