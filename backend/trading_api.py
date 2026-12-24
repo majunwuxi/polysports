@@ -954,10 +954,19 @@ def fills(request: Request, intent_id: uuid.UUID):
 
 
 @router.get('/wallet-combo-activity')
-def wallet_combo_activity(request: Request, game_id: uuid.UUID | None = None, offset: int = Query(0, ge=0)):
-    from .wallet_combo_activity import WALLET_ONLY_FILL, wallet_leg_scores
+def wallet_combo_activity(
+    request: Request,
+    game_id: uuid.UUID | None = None,
+    offset: int = Query(0, ge=0),
+    hide_settled: bool = False,
+):
+    from .wallet_combo_activity import WALLET_COMBO_HIDE_SETTLED, WALLET_ONLY_FILL, wallet_leg_scores
 
     wallets = [wallet.wallet_address.lower() for wallet in request.app.state.settings.wallets]
+    settled_filter = f' AND {WALLET_COMBO_HIDE_SETTLED}' if hide_settled else ''
+    params = {'wallets': wallets, 'game': game_id, 'offset': offset}
+    if hide_settled:
+        params['cutoff'] = settled_visibility_cutoff()
     with Session(request.app.state.engine) as db:
         rows = db.execute(text(f"""
             SELECT a.* FROM wallet_combo_activity a
@@ -967,8 +976,8 @@ def wallet_combo_activity(request: Request, game_id: uuid.UUID | None = None, of
                     SELECT 1 FROM market_links l JOIN poly_markets m ON m.id=l.market_id
                     WHERE l.game_id=g.id AND l.state='confirmed' AND m.condition_id=leg->>'condition'
                 )
-            )) ORDER BY traded_at DESC, wallet, tx, token, side LIMIT 51 OFFSET :offset
-        """), {'wallets': wallets, 'game': game_id, 'offset': offset}).mappings().all()
+            )){settled_filter} ORDER BY traded_at DESC, wallet, tx, token, side LIMIT 51 OFFSET :offset
+        """), params).mappings().all()
         from .combo_resolution import summarize_combo
         from .pnl import combo_pnl
 

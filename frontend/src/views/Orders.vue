@@ -46,7 +46,8 @@ async function allPages(path:string, query:URLSearchParams) {
 async function allWalletRows() {
   const rows:any[] = []
   while (true) {
-    const page = await api('/wallet-combo-activity?offset=' + rows.length)
+    const query = new URLSearchParams({offset: String(rows.length), hide_settled: 'true'})
+    const page = await api('/wallet-combo-activity?' + query)
     rows.push(...page.items)
     if (!page.more) return rows
     if (!page.items.length) throw new Error('钱包分页未前进')

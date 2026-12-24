@@ -36,6 +36,7 @@ describe('交易记录左右两列与隐藏规则（模拟接口）', () => {
     const urls = fetchMock.mock.calls.map(([url]) => String(url))
     expect(urls.some(u => u.startsWith('/api/v1/trade-intents?') && u.includes('hide_settled=true'))).toBe(true)
     expect(urls.some(u => u.startsWith('/api/v1/combo-rfqs?') && u.includes('hide_settled=true') && u.includes('state=confirmed'))).toBe(true)
+    expect(urls.some(u => u.startsWith('/api/v1/wallet-combo-activity?') && u.includes('hide_settled=true'))).toBe(true)
     await view.findAll('button').find(b => b.text() === '加载更多')!.trigger('click')
     await view.findAll('button').find(b => b.text() === '加载更多组合')!.trigger('click')
     await flushPromises()

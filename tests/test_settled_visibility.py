@@ -114,3 +114,48 @@ def test_combo_list_without_hide_settled_stays_unfiltered(monkeypatch):
     # 默认只隐藏已在外部平仓的组合；未请求 hide_settled 时不加结算/时间过滤。
     assert 'combo_rfqs.position_closed_at IS NULL' in sql
     assert 'EXISTS' not in sql
+
+
+def _capture_execute(monkeypatch, module):
+    seen = []
+
+    class ResultMock:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class SessionMock:
+        def __init__(self, engine): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def execute(self, stmt, params=None):
+            seen.append((stmt, params or {}))
+            return ResultMock()
+
+    monkeypatch.setattr(module, 'Session', SessionMock)
+    return seen
+
+
+def test_wallet_combo_filter_hides_old_settled_before_limit(monkeypatch):
+    seen = _capture_execute(monkeypatch, trading_api)
+    result = trading_api.wallet_combo_activity(mock_request(), hide_settled=True)
+    assert result['data'] == {'items': [], 'more': False}
+    sql = str(seen[0][0])
+    params = seen[0][1]
+    assert 'g.starts_at >= :cutoff' in sql
+    assert 'result_binding_requests' in sql
+    assert 'accepting_orders IS FALSE' in sql
+    assert 'LIMIT 51' in sql
+    assert isinstance(params['cutoff'], datetime)
+
+
+def test_wallet_combo_without_hide_settled_stays_unfiltered(monkeypatch):
+    seen = _capture_execute(monkeypatch, trading_api)
+    trading_api.wallet_combo_activity(mock_request())
+    sql = str(seen[0][0])
+    params = seen[0][1]
+    assert 'starts_at' not in sql
+    assert 'result_binding_requests' not in sql
+    assert 'cutoff' not in params

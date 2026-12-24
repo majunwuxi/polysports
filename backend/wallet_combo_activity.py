@@ -201,6 +201,43 @@ WALLET_ONLY_FILL = """NOT EXISTS (
             )"""
 
 
+WALLET_COMBO_HIDE_SETTLED = """NOT (
+                EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(a.legs) leg JOIN games g
+                        ON (g.provider='polymarket' AND g.external_id=leg->>'game') OR EXISTS (
+                            SELECT 1 FROM market_links l JOIN poly_markets m ON m.id=l.market_id
+                            WHERE l.game_id=g.id AND l.state='confirmed' AND m.condition_id=leg->>'condition'
+                        )
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(a.legs) leg JOIN games g
+                        ON (g.provider='polymarket' AND g.external_id=leg->>'game') OR EXISTS (
+                            SELECT 1 FROM market_links l JOIN poly_markets m ON m.id=l.market_id
+                            WHERE l.game_id=g.id AND l.state='confirmed' AND m.condition_id=leg->>'condition'
+                        )
+                    WHERE g.starts_at >= :cutoff
+                )
+                AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(a.legs) leg
+                    WHERE EXISTS (
+                        SELECT 1 FROM games g
+                        WHERE ((g.provider='polymarket' AND g.external_id=leg->>'game') OR EXISTS (
+                            SELECT 1 FROM market_links l JOIN poly_markets m ON m.id=l.market_id
+                            WHERE l.game_id=g.id AND l.state='confirmed' AND m.condition_id=leg->>'condition'
+                        ))
+                        AND g.status='finished' AND g.home_score IS NOT NULL AND g.away_score IS NOT NULL
+                        AND EXISTS (
+                            SELECT 1 FROM result_binding_requests b
+                            WHERE b.game_id=g.id AND b.state='bound'
+                        )
+                    ) OR EXISTS (
+                        SELECT 1 FROM poly_markets m
+                        WHERE m.condition_id=leg->>'condition' AND m.accepting_orders IS FALSE
+                    )
+                )
+            )"""
+
+
 def wallet_leg_scores(db, legs):
     from .close_policy import game_result_state
     from .models import Game, MarketLink, PolyMarket, Team
